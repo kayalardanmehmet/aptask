@@ -299,6 +299,9 @@ export const en = {
   pushInsecureHint: 'Web Push requires HTTPS (or localhost). Access aptask over HTTPS to enable notifications.',
   pushIosInstallHint: 'On iOS, tap Share → "Add to Home Screen" and open aptask from your Home Screen to enable push alerts.',
   pushUnsupportedHint: 'This browser does not support Web Push notifications.',
+  pushPromptTitle: 'Stay notified on this device',
+  pushPromptDescription: 'Get instant alerts when an AI worker needs your input, opens a review, or runs into an error. You can change this anytime in the menu.',
+  pushPromptLater: 'Not now',
 };
 
 export type TranslationDictionary = typeof en;

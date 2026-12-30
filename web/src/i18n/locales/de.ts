@@ -301,4 +301,7 @@ export const de: TranslationDictionary = {
   pushInsecureHint: 'Web Push erfordert HTTPS (oder localhost). Öffne aptask über HTTPS.',
   pushIosInstallHint: 'Tippe unter iOS auf Teilen → „Zum Home-Bildschirm“ und öffne aptask von dort, um Push zu aktivieren.',
   pushUnsupportedHint: 'Dieser Browser unterstützt keine Web-Push-Benachrichtigungen.',
+  pushPromptTitle: 'Benachrichtigungen aktivieren',
+  pushPromptDescription: 'Erhalte sofortige Hinweise, wenn ein AI-Worker Rückfragen hat, eine Aufgabe zur Prüfung bereitsteht oder ein Fehler auftritt. Du kannst dies jederzeit im Menü ändern.',
+  pushPromptLater: 'Später',
 };

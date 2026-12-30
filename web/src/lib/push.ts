@@ -14,7 +14,9 @@ function isIOSDevice(): boolean {
   return /iPad|iPhone|iPod/i.test(navigator.userAgent);
 }
 
-function isStandaloneDisplay(): boolean {
+export const PUSH_STATE_CHANGED_EVENT = 'aptask:push-state-changed';
+
+export function isStandaloneDisplay(): boolean {
   if (typeof window === 'undefined') return false;
   const nav = navigator as Navigator & { standalone?: boolean };
   return (
@@ -122,6 +124,7 @@ export async function subscribeToPush(): Promise<PushSubscription> {
     user_agent: navigator.userAgent,
   });
 
+  window.dispatchEvent(new Event(PUSH_STATE_CHANGED_EVENT));
   return sub;
 }
 
@@ -137,6 +140,7 @@ export async function unsubscribeFromPush(): Promise<void> {
     // Proceed with browser-side unsubscribe even if server already pruned it.
   }
   await sub.unsubscribe().catch(() => {});
+  window.dispatchEvent(new Event(PUSH_STATE_CHANGED_EVENT));
 }
 
 export async function syncExistingPushSubscription(): Promise<void> {

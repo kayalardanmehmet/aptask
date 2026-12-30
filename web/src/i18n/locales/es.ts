@@ -301,4 +301,7 @@ export const es: TranslationDictionary = {
   pushInsecureHint: 'Web Push requiere HTTPS (o localhost). Abre aptask mediante HTTPS para activar alertas.',
   pushIosInstallHint: 'En iOS, pulsa Compartir → "Añadir a pantalla de inicio" y abre aptask desde allí para activar alertas.',
   pushUnsupportedHint: 'Este navegador no admite notificaciones Web Push.',
+  pushPromptTitle: 'Activa las notificaciones',
+  pushPromptDescription: 'Recibe alertas al instante cuando un worker de IA necesite tu respuesta, termine una revisión o encuentre un error. Puedes cambiarlo en el menú cuando quieras.',
+  pushPromptLater: 'Ahora no',
 };

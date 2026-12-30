@@ -17,6 +17,7 @@ import { useTheme } from '../theme';
 import { useRoute, type NavSection } from '../lib/router';
 import { useAppStore } from '../store/AppStore';
 import { BrandMark } from './ui/Badges';
+import { PushPromptModal } from './ui/PushPromptModal';
 import { PushToggle } from './ui/PushToggle';
 import { BoardView } from './BoardView';
 import { CreateProjectModal } from './CreateProjectModal';
@@ -624,6 +625,8 @@ export function AppShell() {
         project={activeProject}
         onClose={() => navigate({ taskId: null })}
       />
+
+      <PushPromptModal />
     </div>
   );
 }

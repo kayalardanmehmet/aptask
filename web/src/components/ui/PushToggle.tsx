@@ -3,6 +3,7 @@ import { Bell, BellOff, BellRing, Send } from 'lucide-react';
 import * as api from '../../lib/api';
 import {
   getPushState,
+  PUSH_STATE_CHANGED_EVENT,
   subscribeToPush,
   unsubscribeFromPush,
   type PushSupportState,
@@ -32,6 +33,11 @@ export function PushToggle({ variant = 'popover' }: PushToggleProps) {
 
   useEffect(() => {
     refreshState().catch(() => setState('unsupported'));
+    const onChanged = () => {
+      refreshState().catch(() => setState('unsupported'));
+    };
+    window.addEventListener(PUSH_STATE_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(PUSH_STATE_CHANGED_EVENT, onChanged);
   }, [refreshState]);
 
   useEffect(() => {

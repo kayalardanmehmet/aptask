@@ -301,4 +301,7 @@ export const tr: TranslationDictionary = {
   pushInsecureHint: 'Web Push için HTTPS (veya localhost) gerekir. Bildirimleri açmak için aptask\'ı HTTPS üzerinden açın.',
   pushIosInstallHint: 'iOS\'ta Paylaş → "Ana Ekrana Ekle" ile uygulamayı ekleyip Ana Ekrandan açarak bildirimleri etkinleştirebilirsiniz.',
   pushUnsupportedHint: 'Bu tarayıcı Web Push bildirimlerini desteklemiyor.',
+  pushPromptTitle: 'Anlık bildirimleri aç',
+  pushPromptDescription: 'AI worker senden yanıt beklediğinde, bir görevi incelemeye aldığında veya hata oluştuğunda anında bildirim al. İstediğin zaman menüden kapatabilirsin.',
+  pushPromptLater: 'Şimdi değil',
 };
