@@ -72,6 +72,8 @@ func initGitRepo(t *testing.T) string {
 		}
 	}
 	run("init", "-b", "main")
+	run("config", "user.name", "Dev")
+	run("config", "user.email", "dev@example.com")
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

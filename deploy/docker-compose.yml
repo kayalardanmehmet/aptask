@@ -1,31 +1,69 @@
 services:
   aptask-server:
+    image: ${APTASK_IMAGE:-aptask-server:local}
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      args:
+        APTASK_VERSION: ${APTASK_VERSION:-0.1.0}
+        APTASK_COMMIT: ${APTASK_COMMIT:-none}
+        APTASK_BUILD_DATE: ${APTASK_BUILD_DATE:-unknown}
     container_name: aptask-server
+    init: true
     restart: unless-stopped
+    stop_grace_period: 15s
     env_file:
-      - .env
+      - path: .env
+        required: false
     ports:
       - "${APTASK_HOST_PORT:-8080}:8080"
     volumes:
       - aptask_data:/data
+    healthcheck:
+      test: ["CMD", "/app/aptask-server", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
-  # Optional continuous SQLite -> S3 / Cloudflare R2 backup (`docker compose --profile backup up -d`)
+  # Optional continuous SQLite -> S3 / Cloudflare R2 backup:
+  #   docker compose --profile backup up -d
   litestream:
     image: litestream/litestream:0.3.13
     container_name: aptask-litestream
     profiles: ["backup"]
     restart: unless-stopped
     depends_on:
-      - aptask-server
+      aptask-server:
+        condition: service_healthy
     env_file:
-      - .env
+      - path: .env
+        required: false
     volumes:
       - aptask_data:/data
       - ./litestream.yml:/etc/litestream.yml:ro
-    command: replicate
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+
+  # One-shot disaster recovery restore before starting aptask-server on an empty volume:
+  #   docker compose --profile restore run --rm litestream-restore
+  litestream-restore:
+    image: litestream/litestream:0.3.13
+    profiles: ["restore"]
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - aptask_data:/data
+      - ./litestream.yml:/etc/litestream.yml:ro
+    command:
+      - restore
+      - -config
+      - /etc/litestream.yml
+      - -if-db-not-exists
+      - -if-replica-exists
+      - -o
+      - /data/aptask.db
+      - /data/aptask.db
 
 volumes:
   aptask_data:

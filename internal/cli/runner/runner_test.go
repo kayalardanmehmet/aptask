@@ -150,10 +150,14 @@ printf '%s\n' 'stderr warning line' >&2
 		t.Fatal(err)
 	}
 	argStr := string(rawArgs)
-	for _, want := range []string{"-p", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "gemini-neon", "--effort", "high", "SAFETY GUARDRAILS"} {
+	for _, want := range []string{"-p=", "--output-format", "stream-json", "--dangerously-skip-permissions", "--disable-slash-commands", "--model", "gemini-neon", "--effort", "high", "SAFETY GUARDRAILS"} {
 		if !strings.Contains(argStr, want) {
 			t.Fatalf("expected arg %q in agy invocation:\n%s", want, argStr)
 		}
+	}
+	// Ensure -p=<prompt> comes after --output-format so agy never treats flags as the prompt.
+	if strings.Index(argStr, "--output-format") > strings.Index(argStr, "-p=") {
+		t.Fatalf("expected --output-format before -p=<prompt>:\n%s", argStr)
 	}
 
 	joinedLogs := strings.Join(logs, "\n")
@@ -175,6 +179,52 @@ printf '%s\n' 'stderr warning line' >&2
 	rawArgs, _ = os.ReadFile(argsDump)
 	if !strings.Contains(string(rawArgs), "--conversation\nconv_999") {
 		t.Fatalf("expected --conversation conv_999 on resume:\n%s", string(rawArgs))
+	}
+}
+
+func TestAgyRunnerLiveEventSchema(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script mock requires unix")
+	}
+
+	script := writeExecutableScript(t, strings.ReplaceAll(`
+printf '%s\n' '{"event":"init","conversation_id":"conv_live_1","init":{"permission_mode":"always-proceed"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"conv_live_1","step_index":0,"state":"DONE","step_type":"user_input"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"conv_live_1","step_index":1,"state":"ACTIVE","step_type":"run_command","command":"go test ./..."}}'
+printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"conv_live_1","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Updated file.\n"}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"conv_live_1","status":"SUCCESS","response":"Updated file.\n___aptask-result\n{\"status\":\"completed\",\"summary\":\"Created E2E_RESULT.txt\",\"commit_message\":\"feat: add e2e result\"}\n___","duration_seconds":3.4}}'
+`, "___", "```"))
+
+	r, err := runner.New(protocol.RunnerAntigravity, runner.WithBinaryPath(script))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var logs []string
+	res, err := r.Run(context.Background(), runner.RunRequest{
+		WorkDir:   t.TempDir(),
+		Prompt:    "Create file",
+		TaskSeq:   3,
+		TaskTitle: "Create file",
+		Log: func(stream, content string) {
+			logs = append(logs, stream+":"+content)
+		},
+	})
+	if err != nil {
+		t.Fatalf("agy live schema run failed: %v", err)
+	}
+	if res.SessionID != "conv_live_1" {
+		t.Fatalf("expected conv_live_1, got %q", res.SessionID)
+	}
+	if !res.Outcome.Structured || res.Outcome.Status != runner.OutcomeCompleted || res.Outcome.CommitMessage != "feat: add e2e result" {
+		t.Fatalf("unexpected parsed outcome: %+v", res.Outcome)
+	}
+	joined := strings.Join(logs, "\n")
+	if !strings.Contains(joined, "step:Step: run_command (go test ./...)") {
+		t.Fatalf("expected step_update tool step log, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "system:agy finished in 3.4s") {
+		t.Fatalf("expected duration log, got:\n%s", joined)
 	}
 }
 

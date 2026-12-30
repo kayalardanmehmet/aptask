@@ -202,33 +202,52 @@ func (s *Server) registerRoutes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	statusCode := http.StatusOK
+	status := "ok"
 	dbStatus := "ok"
 	if err := s.store.Ping(r.Context()); err != nil {
+		statusCode = http.StatusServiceUnavailable
+		status = "degraded"
 		dbStatus = "error"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":       "ok",
+	writeJSON(w, statusCode, map[string]any{
+		"status":       status,
 		"db":           dbStatus,
 		"storage":      s.storage.Driver(),
 		"push_enabled": s.push != nil && s.push.Enabled(),
 		"service":      "aptask-server",
 		"version":      protocol.Version,
+		"commit":       protocol.Commit,
 		"time":         time.Now().UTC(),
 	})
 }
 
 func (s *Server) handleSPAFallback(w http.ResponseWriter, r *http.Request) {
+	// Never mask unknown API routes with index.html.
+	if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+
 	if s.cfg.WebDist != "" {
-		if info, err := os.Stat(s.cfg.WebDist); err == nil && info.IsDir() {
-			requested := filepath.Join(s.cfg.WebDist, filepath.Clean(r.URL.Path))
-			if st, err := os.Stat(requested); err == nil && !st.IsDir() {
-				http.ServeFile(w, r, requested)
-				return
-			}
-			indexFile := filepath.Join(s.cfg.WebDist, "index.html")
-			if _, err := os.Stat(indexFile); err == nil {
-				http.ServeFile(w, r, indexFile)
-				return
+		distAbs, err := filepath.Abs(s.cfg.WebDist)
+		if err == nil {
+			if info, err := os.Stat(distAbs); err == nil && info.IsDir() {
+				cleanRel := strings.TrimPrefix(filepath.Clean("/"+r.URL.Path), "/")
+				requested := filepath.Join(distAbs, filepath.FromSlash(cleanRel))
+				if rel, err := filepath.Rel(distAbs, requested); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+					if st, err := os.Stat(requested); err == nil && !st.IsDir() {
+						setStaticCacheHeaders(w, cleanRel)
+						http.ServeFile(w, r, requested)
+						return
+					}
+				}
+				indexFile := filepath.Join(distAbs, "index.html")
+				if _, err := os.Stat(indexFile); err == nil {
+					w.Header().Set("Cache-Control", "no-cache")
+					http.ServeFile(w, r, indexFile)
+					return
+				}
 			}
 		}
 	}
@@ -236,6 +255,17 @@ func (s *Server) handleSPAFallback(w http.ResponseWriter, r *http.Request) {
 		"message": "aptask API server is running. Build web/ to serve the PWA.",
 		"version": protocol.Version,
 	})
+}
+
+func setStaticCacheHeaders(w http.ResponseWriter, relPath string) {
+	switch {
+	case strings.HasPrefix(relPath, "assets/"):
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	case relPath == "index.html" || relPath == "sw.js" || relPath == "manifest.webmanifest":
+		w.Header().Set("Cache-Control", "no-cache")
+	default:
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

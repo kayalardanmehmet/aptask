@@ -37,6 +37,7 @@ All product specifications, architecture designs, decision records, and implemen
 
 - [docs/PRD.md](./docs/PRD.md) — Product requirements, hierarchy, and task lifecycle state machine
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — System architecture, SQLite schema, WebSocket protocol, storage drivers, and AI CLI runner contracts
+- [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) — Production self-hosting, HTTPS reverse proxy, S3/R2, Litestream backup/restore, and CLI onboarding
 - [docs/DECISIONS.md](./docs/DECISIONS.md) — Architecture Decision Records (ADRs)
 - [docs/ROADMAP.md](./docs/ROADMAP.md) — Phased development roadmap
 - [docs/PROGRESS.md](./docs/PROGRESS.md) — Active development tracker and changelog
@@ -65,13 +66,25 @@ make install-cli
 ```bash
 cd deploy
 cp .env.example .env
-# Edit .env with your admin email, password, and session secret
+# Edit .env with your admin email, password, and base URL
 
 # Zero-cloud default (SQLite + local /data/uploads volume):
 docker compose up -d
 
 # Or enable continuous SQLite -> Cloudflare R2 / S3 backup via Litestream:
 docker compose --profile backup up -d
+```
+
+See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for prebuilt GHCR images, HTTPS reverse proxy examples (Caddy & Nginx), and Litestream disaster recovery.
+
+## Install the CLI Worker (`aptask`)
+
+```sh
+# macOS & Linux (amd64 / arm64) from GitHub Releases:
+curl -fsSL https://raw.githubusercontent.com/kayalardanmehmet/aptask/main/scripts/install.sh | sh
+
+# Or build locally from source:
+make install-cli
 ```
 
 ---

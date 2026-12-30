@@ -1,0 +1,107 @@
+version: 2
+
+project_name: aptask
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: aptask
+    main: ./cmd/aptask
+    binary: aptask
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X aptask/internal/protocol.Version={{.Version}}
+      - -X aptask/internal/protocol.Commit={{.Commit}}
+      - -X aptask/internal/protocol.BuildDate={{.Date}}
+
+  - id: aptask-server
+    main: ./cmd/server
+    binary: aptask-server
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X aptask/internal/protocol.Version={{.Version}}
+      - -X aptask/internal/protocol.Commit={{.Commit}}
+      - -X aptask/internal/protocol.BuildDate={{.Date}}
+
+archives:
+  - id: cli
+    ids:
+      - aptask
+    formats:
+      - tar.gz
+    name_template: "aptask_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE
+
+  - id: server
+    ids:
+      - aptask-server
+    formats:
+      - tar.gz
+    name_template: "aptask-server_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE
+      - deploy/litestream.yml
+      - deploy/.env.example
+
+checksum:
+  name_template: "checksums.txt"
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  use: github
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+      order: 0
+    - title: Bug Fixes
+      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+      order: 1
+    - title: Other Changes
+      order: 999
+
+release:
+  prerelease: auto
+  footer: |
+    ### Quick Install (`aptask` CLI)
+
+    ```sh
+    curl -fsSL https://raw.githubusercontent.com/kayalardanmehmet/aptask/main/scripts/install.sh | sh
+    ```
+
+    ### Docker Image (`aptask-server`)
+
+    ```sh
+    docker pull ghcr.io/kayalardanmehmet/aptask-server:{{ .Tag }}
+    ```

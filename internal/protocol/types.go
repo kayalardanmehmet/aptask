@@ -5,8 +5,29 @@ import (
 	"time"
 )
 
-// Version is the protocol and build version shared across server and CLI.
-const Version = "0.1.0"
+// Build metadata injected at compile time via -ldflags.
+var (
+	Version   = "0.1.0"
+	Commit    = "none"
+	BuildDate = "unknown"
+)
+
+// BuildInfo returns a concise human-readable version string including commit/date when set.
+func BuildInfo() string {
+	info := "v" + Version
+	if Commit != "" && Commit != "none" {
+		short := Commit
+		if len(short) > 7 {
+			short = short[:7]
+		}
+		info += " (" + short
+		if BuildDate != "" && BuildDate != "unknown" {
+			info += ", " + BuildDate
+		}
+		info += ")"
+	}
+	return info
+}
 
 type UserRole string
 

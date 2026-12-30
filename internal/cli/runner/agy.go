@@ -30,9 +30,9 @@ func (r *AgyRunner) binary() string {
 
 func (r *AgyRunner) buildArgs(req RunRequest) []string {
 	args := []string{
-		"-p",
 		"--output-format", "stream-json",
 		"--dangerously-skip-permissions",
+		"--disable-slash-commands",
 	}
 	if sid := strings.TrimSpace(req.SessionID); sid != "" {
 		args = append(args, "--conversation", sid)
@@ -48,7 +48,7 @@ func (r *AgyRunner) buildArgs(req RunRequest) []string {
 	if strings.TrimSpace(req.SystemPrompt) != "" && strings.TrimSpace(req.SessionID) == "" {
 		prompt = "<aptask_system_instructions>\n" + strings.TrimSpace(req.SystemPrompt) + "\n</aptask_system_instructions>\n\n" + prompt
 	}
-	args = append(args, prompt)
+	args = append(args, "-p="+prompt)
 	return args
 }
 
@@ -148,6 +148,7 @@ type agyStreamState struct {
 	resultIsError   bool
 	streamErr       string
 	costUSD         float64
+	seenSteps       map[int]string
 }
 
 func (s *agyStreamState) recordSession(id string) {
@@ -186,6 +187,7 @@ func (s *agyStreamState) handleLine(line string) {
 	}
 
 	var ev struct {
+		Event      string          `json:"event"`
 		Type       string          `json:"type"`
 		Subtype    string          `json:"subtype"`
 		Model      string          `json:"model"`
@@ -197,6 +199,7 @@ func (s *agyStreamState) handleLine(line string) {
 		Input      json.RawMessage `json:"input"`
 		Args       json.RawMessage `json:"arguments"`
 		Result     json.RawMessage `json:"result"`
+		StepUpdate json.RawMessage `json:"step_update"`
 		Error      json.RawMessage `json:"error"`
 		MessageRaw json.RawMessage `json:"message"`
 		IsError    bool            `json:"is_error"`
@@ -205,7 +208,10 @@ func (s *agyStreamState) handleLine(line string) {
 	}
 	_ = json.Unmarshal([]byte(trimmed), &ev)
 
-	evType := strings.ToLower(strings.TrimSpace(ev.Type))
+	evType := strings.ToLower(strings.TrimSpace(ev.Event))
+	if evType == "" {
+		evType = strings.ToLower(strings.TrimSpace(ev.Type))
+	}
 	switch evType {
 	case "init", "system":
 		if ev.Subtype == "" || ev.Subtype == "init" {
@@ -218,6 +224,9 @@ func (s *agyStreamState) handleLine(line string) {
 			}
 			emitLog(s.logFn, "system", info)
 		}
+
+	case "step_update":
+		s.handleStepUpdate(ev.StepUpdate)
 
 	case "assistant", "message":
 		s.handleAssistantPayload(ev.MessageRaw, ev.Text, ev.Content)
@@ -264,20 +273,61 @@ func (s *agyStreamState) handleLine(line string) {
 		if ev.IsError {
 			s.resultIsError = true
 		}
+		durationSec := float64(ev.DurationMS) / 1000.0
 		if resText := extractRawString(ev.Result); resText != "" {
 			s.finalResultText = resText
+		} else if len(ev.Result) > 0 {
+			var resObj struct {
+				ConversationID  string          `json:"conversation_id"`
+				Status          string          `json:"status"`
+				Response        string          `json:"response"`
+				Text            string          `json:"text"`
+				Result          string          `json:"result"`
+				Error           json.RawMessage `json:"error"`
+				IsError         bool            `json:"is_error"`
+				DurationSeconds float64         `json:"duration_seconds"`
+				DurationMS      int64           `json:"duration_ms"`
+				CostUSD         float64         `json:"total_cost_usd"`
+			}
+			if err := json.Unmarshal(ev.Result, &resObj); err == nil {
+				if resObj.ConversationID != "" {
+					s.recordSession(resObj.ConversationID)
+				}
+				if resObj.CostUSD > 0 {
+					s.costUSD = resObj.CostUSD
+				}
+				if resObj.DurationSeconds > 0 {
+					durationSec = resObj.DurationSeconds
+				} else if resObj.DurationMS > 0 {
+					durationSec = float64(resObj.DurationMS) / 1000.0
+				}
+				if resObj.Response != "" {
+					s.finalResultText = resObj.Response
+				} else if resObj.Text != "" {
+					s.finalResultText = resObj.Text
+				} else if resObj.Result != "" {
+					s.finalResultText = resObj.Result
+				}
+				statusUpper := strings.ToUpper(strings.TrimSpace(resObj.Status))
+				if resObj.IsError || statusUpper == "ERROR" || statusUpper == "FAILED" {
+					s.resultIsError = true
+					if errMsg := extractErrorText(resObj.Error); errMsg != "" {
+						s.streamErr = errMsg
+					}
+				}
+			}
 		} else if ev.Text != "" {
 			s.finalResultText = ev.Text
 		}
-		if ev.IsError {
+		if s.resultIsError && s.streamErr == "" {
 			if errMsg := extractErrorText(ev.Error); errMsg != "" {
 				s.streamErr = errMsg
 			} else if s.finalResultText != "" {
 				s.streamErr = s.finalResultText
 			}
 		}
-		if ev.DurationMS > 0 {
-			emitLog(s.logFn, "system", fmt.Sprintf("agy finished in %.1fs", float64(ev.DurationMS)/1000.0))
+		if durationSec > 0 {
+			emitLog(s.logFn, "system", fmt.Sprintf("agy finished in %.1fs", durationSec))
 		}
 
 	case "error":
@@ -294,6 +344,77 @@ func (s *agyStreamState) handleLine(line string) {
 			emitLog(s.logFn, "stderr", "agy error: "+errMsg)
 		}
 	}
+}
+
+func (s *agyStreamState) handleStepUpdate(raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var su struct {
+		ConversationID string          `json:"conversation_id"`
+		StepIndex      int             `json:"step_index"`
+		State          string          `json:"state"`
+		StepType       string          `json:"step_type"`
+		TextDelta      string          `json:"text_delta"`
+		ToolName       string          `json:"tool_name"`
+		Name           string          `json:"name"`
+		Input          json.RawMessage `json:"input"`
+		Args           json.RawMessage `json:"arguments"`
+		Command        string          `json:"command"`
+		Summary        string          `json:"summary"`
+		Error          json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &su); err != nil {
+		return
+	}
+	if su.ConversationID != "" {
+		s.recordSession(su.ConversationID)
+	}
+	if su.TextDelta != "" {
+		s.accumulatedText.WriteString(su.TextDelta)
+		s.textBuf.Write(su.TextDelta)
+	}
+	if errMsg := extractErrorText(su.Error); errMsg != "" {
+		s.textBuf.Flush()
+		emitLog(s.logFn, "stderr", "Step error: "+truncateSingleLine(errMsg, 200))
+	}
+
+	stepType := strings.ToLower(strings.TrimSpace(su.StepType))
+	if stepType == "" || stepType == "user_input" || stepType == "agent_response" {
+		return
+	}
+	if s.seenSteps == nil {
+		s.seenSteps = make(map[int]string)
+	}
+	label := su.ToolName
+	if label == "" {
+		label = su.Name
+	}
+	if label == "" {
+		label = su.StepType
+	}
+	if s.seenSteps[su.StepIndex] == label {
+		return
+	}
+	s.seenSteps[su.StepIndex] = label
+	s.textBuf.Flush()
+	if su.ToolName != "" || su.Name != "" {
+		input := su.Input
+		if len(input) == 0 {
+			input = su.Args
+		}
+		emitLog(s.logFn, "step", summarizeToolCall(label, input))
+		return
+	}
+	if su.Command != "" {
+		emitLog(s.logFn, "step", fmt.Sprintf("Step: %s (%s)", label, truncateSingleLine(su.Command, 110)))
+		return
+	}
+	if su.Summary != "" {
+		emitLog(s.logFn, "step", fmt.Sprintf("Step: %s (%s)", label, truncateSingleLine(su.Summary, 110)))
+		return
+	}
+	emitLog(s.logFn, "step", fmt.Sprintf("Step: %s", label))
 }
 
 func (s *agyStreamState) handleAssistantPayload(msgRaw json.RawMessage, topText string, topContent json.RawMessage) {

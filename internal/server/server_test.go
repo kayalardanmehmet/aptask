@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"aptask/internal/protocol"
@@ -277,5 +280,96 @@ func TestPhase1EndToEndFlow(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 after logout, got %d", resp.StatusCode)
+	}
+}
+
+func TestProductionRoutingHealthAndCaching(t *testing.T) {
+	webDist := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(webDist, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("<!doctype html><title>aptask</title>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDist, "sw.js"), []byte("// sw"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDist, "assets", "app-abc123.js"), []byte("console.log('ok')"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "aptask-prod.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	srv := server.New(server.Config{
+		DBPath:        dbPath,
+		WebDist:       webDist,
+		AdminEmail:    "admin@example.com",
+		AdminName:     "Admin",
+		AdminPassword: "secretpassword",
+	}, st)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() {
+		ts.Close()
+		_ = st.Close()
+	})
+
+	// 1. Unknown /api/* path must return JSON 404, never index.html.
+	resp, err := http.Get(ts.URL + "/api/does-not-exist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown /api route, got %d (%s)", resp.StatusCode, string(body))
+	}
+	if !strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("expected application/json for 404 api error, got %q", resp.Header.Get("Content-Type"))
+	}
+
+	// 2. Hashed asset receives immutable cache header.
+	resp, err = http.Get(ts.URL + "/assets/app-abc123.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for hashed asset, got %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Fatalf("expected immutable Cache-Control for /assets/*, got %q", got)
+	}
+
+	// 3. Service worker and SPA routes receive no-cache.
+	for _, path := range []string{"/sw.js", "/projects/prj_123"} {
+		resp, err = http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for %s, got %d", path, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("expected no-cache for %s, got %q", path, got)
+		}
+	}
+
+	// 4. Health returns 503 when database is closed/unavailable.
+	_ = st.Close()
+	resp, err = http.Get(ts.URL + "/api/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var health map[string]any
+	decodeResp(t, resp, &health)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when db closed, got %d (%+v)", resp.StatusCode, health)
+	}
+	if health["db"] != "error" || health["status"] != "degraded" {
+		t.Fatalf("unexpected degraded health payload: %+v", health)
 	}
 }

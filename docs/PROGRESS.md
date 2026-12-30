@@ -1,7 +1,7 @@
 # Development Progress — aptask
 
 ## Current Status
-- **Active Phase:** Phase 6 — Production Docker Packaging, Releases & End-to-End Verification (Ready to Start)
+- **Active Phase:** All 6 Roadmap Phases Completed — Production Ready (`v0.1.0`)
 - **Last Updated:** 2026-12-30
 
 ## Phase Summary
@@ -13,7 +13,7 @@
 | Phase 3 | `agy` & `claude` Adapters, PR Automation & OS Service | ✅ Completed |
 | Phase 4 | Web & Mobile PWA Interface (Multi-Language) | ✅ Completed |
 | Phase 5 | Attachments (`local` + `S3/R2`) & Web Push Notifications | ✅ Completed |
-| Phase 6 | Production Docker Packaging, Releases & E2E Verification | 🔜 Next |
+| Phase 6 | Production Docker Packaging, Releases & E2E Verification | ✅ Completed |
 
 ---
 
@@ -59,14 +59,17 @@
 
 ---
 
-## Next Up (Phase 6)
-1. Production multi-stage `Dockerfile` and `docker-compose.yml` (`default` zero-config + `backup` Litestream profile)
-2. Cross-platform CLI release automation (GoReleaser / GitHub Releases for macOS & Linux)
-3. End-to-end verification across real repositories with `agy` and `claude`
+## Completed in Phase 6
+- [x] Production server hardening: injectable build metadata (`protocol.Version`, `Commit`, `BuildDate` via `-ldflags`), built-in `aptask-server -healthcheck` & `-version` flags, `503` degraded DB health status, JSON `404` for unmatched `/api/*` paths, path-traversal guard, and production `Cache-Control` headers (`immutable` for `/assets/*`, `no-cache` for `index.html`, `sw.js`, `manifest.webmanifest`)
+- [x] Multi-stage, multi-arch `deploy/Dockerfile` (`~9 MB` final Alpine image with `.dockerignore`, deterministic `npm ci`, OCI labels, and built-in `HEALTHCHECK`), zero-config `deploy/docker-compose.yml` (`default`, `backup`, and `restore` Litestream profiles), updated `deploy/litestream.yml`, and cleaned `deploy/.env.example`
+- [x] Cross-platform release automation: `.goreleaser.yaml` (v2) for macOS & Linux (`amd64`/`arm64`) `aptask` CLI and Linux `aptask-server` archives + SHA256 checksums, `.github/workflows/release.yml` (GoReleaser + multi-arch `ghcr.io` Docker image publish on `v*` tags), enhanced `.github/workflows/ci.yml` (`go test -race` + Docker build & `/api/health` container smoke test), and `scripts/install.sh` POSIX installer
+- [x] Live end-to-end verification (`scripts/e2e_verify.sh`): verified containerized `aptask-server` healthcheck, static caching, `/api/*` 404, SQLite restart persistence, real git repository + bare `origin` + `aptask daemon` lifecycle with live `agy 1.6.4` (caught & fixed real `-p=<prompt>` flag ordering and `event`/`step_update`/`result.response` NDJSON schema, verified attachment sync, `conversation_id` capture, commit/push, comment resume, and automatic worktree cleanup on `done`) and verified `claude 2.1.330` CLI invocation, `session_id` capture, and structured error reporting
+- [x] Self-hosting & production operations guide in `docs/DEPLOYMENT.md` (30-second Docker Compose, Caddy/Nginx HTTPS + WebSockets, Cloudflare R2/S3, Litestream backup & restore, CLI installation) and updated `README.md`
 
 ---
 
 ## Session Changelog
+- **2026-12-30 (Phase 6):** Hardened `aptask-server` for production (injectable version `ldflags`, `-healthcheck`, `503` degraded health, JSON `/api/*` 404, SPA cache headers), finalized multi-arch `Dockerfile` + `docker-compose.yml` (`default`/`backup`/`restore` Litestream profiles), added GoReleaser + GitHub Releases + GHCR multi-arch release workflow + `scripts/install.sh` + `docs/DEPLOYMENT.md`, and verified live end-to-end via Docker and real git repositories with `agy` (fixing live `agy 1.6.4` `-p=<prompt>` flag order & `event`/`step_update`/`result` stream-json parsing) and `claude`.
 - **2026-12-30 (Phase 5):** Implemented pluggable `local` + pure-Go SigV4 `s3` (Cloudflare R2/S3/MinIO) attachment storage, secure attachment REST APIs with cascading storage cleanup, VAPID Web Push key persistence & async notification dispatcher (`needs_input`/`in_review`/`failed`), CLI `.aptask/attachments/` worktree sync & prompt injection, and PWA clipboard paste / gallery / camera / Lightbox / Web Push controls across all 4 locales (`en`/`tr`/`de`/`es`), verified with `go vet`, `go test -race`, `npm run build`, and Linux cross-compilation.
 - **2026-12-30 (Phase 4):** Built the complete multi-language (`en`/`tr`/`de`/`es`) React + TypeScript + Tailwind v4 PWA with Light/Dark Calm Stone & Petrol OKLCH theming, live WebSocket synchronization, Kanban & Mobile List boards, Task Detail drawer with streaming logs and Resume/Stop flows, Workers/Settings/Team management, and verified visually across Desktop & Mobile with Impeccable (`0 anti-patterns`, `0 contrast advisories`).
 - **2026-12-30 (Phase 3):** Implemented unified AI CLI `Runner` framework with process-group isolation and guardrails, `agy` & `claude` `stream-json` adapters, automated Git commit/push and 3-tier GitHub PR creation, `RunnerExecutor` daemon wiring, interactive `aptask attach`, and macOS `launchd` / Linux `systemd` background service management with race-tested end-to-end coverage.

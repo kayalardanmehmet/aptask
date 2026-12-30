@@ -20,7 +20,7 @@ func main() {
 	var err error
 	switch cmd {
 	case "version", "-v", "--version":
-		fmt.Printf("aptask v%s\n", protocol.Version)
+		fmt.Printf("aptask %s\n", protocol.BuildInfo())
 	case "help", "-h", "--help":
 		printUsage()
 	case "login":

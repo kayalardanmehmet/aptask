@@ -157,8 +157,8 @@ Both adapters implement `internal/cli/runner.Runner`:
 
 ### Command Invocations
 - **Antigravity CLI (`agy`):**
-  - Initial run: `agy -p --output-format stream-json --dangerously-skip-permissions "<prompt>"`
-  - Resume run: `agy -p --output-format stream-json --dangerously-skip-permissions --conversation <session_id> "<prompt>"`
+  - Initial run: `agy --output-format stream-json --dangerously-skip-permissions --disable-slash-commands -p="<prompt>"`
+  - Resume run: `agy --output-format stream-json --dangerously-skip-permissions --disable-slash-commands --conversation <session_id> -p="<prompt>"`
   - Interactive attach: `agy --conversation <session_id>`
 - **Claude Code CLI (`claude`):**
   - Initial run: `claude -p --verbose --output-format stream-json --dangerously-skip-permissions "<prompt>"`

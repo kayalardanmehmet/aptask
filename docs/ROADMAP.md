@@ -57,7 +57,7 @@ Development is structured into 6 incremental, end-to-end verifiable phases.
 
 ---
 
-## Phase 6: Production Docker Packaging, Releases & End-to-End Verification
-- [ ] Production multi-stage `Dockerfile` and `docker-compose.yml` (`default` zero-config + `backup` Litestream profile)
-- [ ] Cross-platform CLI release automation (GoReleaser / GitHub Releases for macOS & Linux)
-- [ ] End-to-end verification across real repositories with `agy` and `claude`
+## Phase 6: Production Docker Packaging, Releases & End-to-End Verification ✅
+- [x] Production multi-stage `Dockerfile` and `docker-compose.yml` (`default` zero-config + `backup`/`restore` Litestream profiles)
+- [x] Cross-platform CLI & container release automation (GoReleaser, GitHub Releases for macOS & Linux, multi-arch GHCR Docker images, `scripts/install.sh`)
+- [x] End-to-end verification across containerized `aptask-server` and real git repositories with `agy` and `claude`

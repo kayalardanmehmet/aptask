@@ -8,6 +8,7 @@ on:
 
 jobs:
   build:
+    name: Build & Test (Web + Go)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -16,13 +17,13 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: 'stable'
+          go-version: "stable"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
-          cache: 'npm'
+          node-version: "24"
+          cache: "npm"
           cache-dependency-path: web/package-lock.json
 
       - name: Build Web PWA
@@ -31,8 +32,48 @@ jobs:
           npm ci
           npm run build
 
-      - name: Build Go Server & CLI
+      - name: Vet, Test & Build Go Server & CLI
         run: |
           go vet ./...
-          go test ./...
+          go test -race ./...
           make build
+
+  docker:
+    name: Docker Production Image Smoke Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build aptask-server Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          load: true
+          tags: aptask-server:ci
+          build-args: |
+            APTASK_VERSION=ci
+            APTASK_COMMIT=${{ github.sha }}
+            APTASK_BUILD_DATE=ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test container startup and /api/health
+        run: |
+          docker run -d --name aptask-ci -p 18080:8080 \
+            -e APTASK_ADMIN_PASSWORD=ci-test-password \
+            aptask-server:ci
+          trap 'docker rm -f aptask-ci >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18080/api/health | grep -q '"db":"ok"'; then
+              echo "Container healthcheck passed"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs aptask-ci
+          exit 1
