@@ -64,6 +64,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/worker/whoami", s.requireWorker(s.handleWorkerWhoAmI))
 	s.mux.HandleFunc("POST /api/worker/bindings", s.requireWorker(s.handleWorkerUpsertBinding))
 	s.mux.HandleFunc("POST /api/worker/tasks/claim", s.requireWorker(s.handleWorkerClaimTask))
+	s.mux.HandleFunc("GET /api/worker/tasks/{id}", s.requireWorker(s.handleWorkerGetTask))
 	s.mux.HandleFunc("PATCH /api/worker/tasks/{id}", s.requireWorker(s.handleWorkerUpdateTask))
 	s.mux.HandleFunc("GET /api/worker/tasks/cleanup", s.requireWorker(s.handleWorkerCleanupTasks))
 

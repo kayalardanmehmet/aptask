@@ -117,8 +117,14 @@ type WorkerTaskUpdateRequest struct {
 	Status          *TaskStatus `json:"status,omitempty"`
 	ResultSummary   *string     `json:"result_summary,omitempty"`
 	PendingQuestion *string     `json:"pending_question,omitempty"`
+	AIComment       *string     `json:"ai_comment,omitempty"`
 	ExitCode        *int        `json:"exit_code,omitempty"`
 	RunStatus       string      `json:"run_status,omitempty"` // running, completed, needs_input, failed, cancelled
+}
+
+type WorkerTaskDetailResponse struct {
+	Task      Task      `json:"task"`
+	Component Component `json:"component"`
 }
 
 type CleanupTaskItem struct {

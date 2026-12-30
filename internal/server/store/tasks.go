@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -616,23 +617,24 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 	}, nil
 }
 
-// UpdateTaskByWorker lets the claiming worker record branch/session/status/run results.
-func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string, req protocol.WorkerTaskUpdateRequest) (protocol.Task, error) {
+// UpdateTaskByWorker lets the claiming worker record branch/session/status/run results
+// and optionally append an AI comment atomically.
+func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string, req protocol.WorkerTaskUpdateRequest) (protocol.Task, *protocol.TaskComment, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return protocol.Task{}, err
+		return protocol.Task{}, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	t, err := scanTask(tx.QueryRowContext(ctx, "SELECT "+taskSelectColumns+" FROM tasks WHERE id = ?", taskID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return protocol.Task{}, ErrNotFound
+		return protocol.Task{}, nil, ErrNotFound
 	}
 	if err != nil {
-		return protocol.Task{}, err
+		return protocol.Task{}, nil, err
 	}
 	if t.ClaimedByWorkerID == nil || *t.ClaimedByWorkerID != workerID {
-		return protocol.Task{}, ErrConflict
+		return protocol.Task{}, nil, ErrConflict
 	}
 
 	now := time.Now().UTC()
@@ -666,7 +668,26 @@ func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string,
 		WHERE id = ?
 	`, t.BranchName, t.PRURL, t.AISessionID, string(t.Status), t.ResultSummary, t.PendingQuestion, t.UpdatedAt, t.CompletedAt, t.ID)
 	if err != nil {
-		return protocol.Task{}, err
+		return protocol.Task{}, nil, err
+	}
+
+	var aiComment *protocol.TaskComment
+	if req.AIComment != nil && strings.TrimSpace(*req.AIComment) != "" {
+		c := protocol.TaskComment{
+			ID:         NewID("cmt"),
+			TaskID:     t.ID,
+			AuthorType: protocol.CommentAuthorAI,
+			Body:       strings.TrimSpace(*req.AIComment),
+			CreatedAt:  now,
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO task_comments (id, task_id, author_type, author_id, body, triggers_resume, created_at)
+			VALUES (?, ?, ?, NULL, ?, 0, ?)
+		`, c.ID, c.TaskID, string(c.AuthorType), c.Body, c.CreatedAt)
+		if err != nil {
+			return protocol.Task{}, nil, err
+		}
+		aiComment = &c
 	}
 
 	if req.RunID != "" {
@@ -696,14 +717,14 @@ func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string,
 			WHERE id = ? AND task_id = ? AND worker_id = ?
 		`, t.AISessionID, t.AISessionID, runStatus, runStatus, req.ExitCode, finishedAt, req.RunID, t.ID, workerID)
 		if err != nil {
-			return protocol.Task{}, err
+			return protocol.Task{}, nil, err
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return protocol.Task{}, err
+		return protocol.Task{}, nil, err
 	}
-	return t, nil
+	return t, aiComment, nil
 }
 
 // StopInProgressTask transitions an actively running task to 'failed' (preserving worktree/session)
@@ -854,4 +875,72 @@ func (s *Store) ListWorkerCleanupTasks(ctx context.Context, workerID string) ([]
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// ResolveTaskForWorker resolves a task by exact ID or unambiguous sequence number (e.g. "42" or "#42"),
+// returning both the task and its component for CLI operations such as `aptask attach`.
+func (s *Store) ResolveTaskForWorker(ctx context.Context, workerID, ref string) (protocol.Task, protocol.Component, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return protocol.Task{}, protocol.Component{}, ErrNotFound
+	}
+
+	if task, err := s.GetTask(ctx, ref); err == nil {
+		comp, err := s.GetComponent(ctx, task.ComponentID)
+		if err != nil {
+			return protocol.Task{}, protocol.Component{}, err
+		}
+		return task, comp, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return protocol.Task{}, protocol.Component{}, err
+	}
+
+	trimmed := strings.TrimPrefix(ref, "#")
+	seqNum, err := strconv.Atoi(trimmed)
+	if err != nil || seqNum <= 0 {
+		return protocol.Task{}, protocol.Component{}, ErrNotFound
+	}
+
+	rows, err := s.db.QueryContext(ctx, "SELECT "+taskSelectColumns+" FROM tasks WHERE seq_num = ? ORDER BY updated_at DESC", seqNum)
+	if err != nil {
+		return protocol.Task{}, protocol.Component{}, err
+	}
+	defer rows.Close()
+
+	var matches []protocol.Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return protocol.Task{}, protocol.Component{}, err
+		}
+		matches = append(matches, t)
+	}
+	if err := rows.Err(); err != nil {
+		return protocol.Task{}, protocol.Component{}, err
+	}
+	if len(matches) == 0 {
+		return protocol.Task{}, protocol.Component{}, ErrNotFound
+	}
+
+	chosen := matches[0]
+	if len(matches) > 1 {
+		// Narrow to tasks claimed by this worker if unambiguous.
+		var owned []protocol.Task
+		for _, m := range matches {
+			if m.ClaimedByWorkerID != nil && *m.ClaimedByWorkerID == workerID {
+				owned = append(owned, m)
+			}
+		}
+		if len(owned) == 1 {
+			chosen = owned[0]
+		} else {
+			return protocol.Task{}, protocol.Component{}, ErrConflict
+		}
+	}
+
+	comp, err := s.GetComponent(ctx, chosen.ComponentID)
+	if err != nil {
+		return protocol.Task{}, protocol.Component{}, err
+	}
+	return chosen, comp, nil
 }

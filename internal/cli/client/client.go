@@ -92,6 +92,14 @@ func (c *Client) UpdateTask(ctx context.Context, taskID string, req protocol.Wor
 	return resp.Task, nil
 }
 
+func (c *Client) GetTask(ctx context.Context, taskRef string) (protocol.WorkerTaskDetailResponse, error) {
+	var resp protocol.WorkerTaskDetailResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/api/worker/tasks/"+url.PathEscape(taskRef), nil, &resp); err != nil {
+		return protocol.WorkerTaskDetailResponse{}, err
+	}
+	return resp, nil
+}
+
 func (c *Client) ListCleanupTasks(ctx context.Context) ([]protocol.CleanupTaskItem, error) {
 	var resp struct {
 		Tasks []protocol.CleanupTaskItem `json:"tasks"`

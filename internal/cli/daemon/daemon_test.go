@@ -18,6 +18,7 @@ import (
 	"aptask/internal/cli/client"
 	"aptask/internal/cli/config"
 	"aptask/internal/cli/daemon"
+	"aptask/internal/cli/runner"
 	"aptask/internal/cli/worktree"
 	"aptask/internal/protocol"
 	"aptask/internal/server"
@@ -339,5 +340,295 @@ func TestEndToEndLoginInitDaemonWorktreeAndCleanup(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timed out waiting for daemon to cancel task 2 context")
+	}
+}
+
+func TestPhase3EndToEndNeedsInputResumeDeliveryAndCancel(t *testing.T) {
+	// 1. Boot real server + SQLite store.
+	dbPath := filepath.Join(t.TempDir(), "aptask.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv := server.New(server.Config{
+		DBPath:        dbPath,
+		AdminEmail:    "admin@example.com",
+		AdminName:     "Admin",
+		AdminPassword: "password1234",
+	}, st)
+	if err := srv.BootstrapAdmin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() {
+		srv.Shutdown()
+		ts.Close()
+	})
+
+	// 2. Setup admin, project, component, worker.
+	var loginOut struct{ Token string `json:"token"` }
+	doAPI(t, http.MethodPost, ts.URL+"/api/auth/login", "", map[string]string{
+		"email": "admin@example.com", "password": "password1234",
+	}, &loginOut)
+
+	var projOut struct{ Project protocol.Project `json:"project"` }
+	doAPI(t, http.MethodPost, ts.URL+"/api/projects", loginOut.Token, map[string]any{
+		"name": "Platform",
+		"components": []map[string]string{
+			{"name": "Backend", "slug": "backend", "default_branch": "main"},
+		},
+	}, &projOut)
+	comp := projOut.Project.Components[0]
+
+	var wrkOut struct {
+		Worker protocol.Worker `json:"worker"`
+		Token  string          `json:"token"`
+	}
+	doAPI(t, http.MethodPost, ts.URL+"/api/workers", loginOut.Token, map[string]any{
+		"name": "dev-mac",
+	}, &wrkOut)
+
+	// 3. Create a bare remote + local repo so real git push works end-to-end.
+	bareDir := filepath.Join(t.TempDir(), "remote.git")
+	runGitCmd := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Dev",
+			"GIT_AUTHOR_EMAIL=dev@example.com",
+			"GIT_COMMITTER_NAME=Dev",
+			"GIT_COMMITTER_EMAIL=dev@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGitCmd(filepath.Dir(bareDir), "init", "--bare", "-b", "main", bareDir)
+
+	repoDir := initGitRepo(t)
+	runGitCmd(repoDir, "config", "user.name", "Dev")
+	runGitCmd(repoDir, "config", "user.email", "dev@example.com")
+	runGitCmd(repoDir, "remote", "add", "origin", bareDir)
+	runGitCmd(repoDir, "push", "-u", "origin", "main")
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	wtDir := filepath.Join(t.TempDir(), "worktrees")
+	t.Setenv(config.EnvConfigPathOverride, cfgPath)
+
+	var outBuf bytes.Buffer
+	if err := cli.RunLogin([]string{"--server", ts.URL, "--token", wrkOut.Token, "--worktrees-dir", wtDir}, strings.NewReader(""), &outBuf); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(repoDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	if err := cli.RunInit([]string{
+		"--non-interactive",
+		"--component", comp.ID,
+		"--runner", "agy",
+		"--auto-pr=false",
+	}, strings.NewReader(""), &outBuf); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	cfg, err := config.LoadGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Create a fake `agy` binary:
+	//    - If invoked with --conversation conv_e2e_1, creates feature.go and completes.
+	//    - If prompt contains "SLEEP_FOREVER", emits session ID and sleeps until killed.
+	//    - Otherwise emits conv_e2e_1 and asks a clarifying question (needs_input).
+	fakeAgy := filepath.Join(t.TempDir(), "fake-agy.sh")
+	script := strings.ReplaceAll(`#!/bin/sh
+IS_RESUME=0
+IS_SLEEP=0
+for arg in "$@"; do
+  if [ "$arg" = "conv_e2e_1" ]; then
+    IS_RESUME=1
+  fi
+  case "$arg" in
+    *SLEEP_FOREVER*) IS_SLEEP=1 ;;
+  esac
+done
+
+if [ "$IS_SLEEP" = "1" ]; then
+  printf '%s\n' '{"type":"init","conversation_id":"conv_cancel_99"}'
+  sleep 30
+  exit 0
+fi
+
+if [ "$IS_RESUME" = "1" ]; then
+  printf '%s\n' '{"type":"init","conversation_id":"conv_e2e_1"}'
+  printf '%s\n' '{"type":"tool_use","tool_name":"Write","input":{"file_path":"feature.go"}}'
+  printf 'package main\nfunc Feature() string { return "ok" }\n' > feature.go
+  printf '%s\n' '{"type":"result","conversation_id":"conv_e2e_1","result":"Implemented feature.\n___aptask-result\n{\"status\":\"completed\",\"summary\":\"Added Feature() in feature.go\",\"commit_message\":\"feat: add Feature helper\"}\n___"}'
+  exit 0
+fi
+
+printf '%s\n' '{"type":"init","conversation_id":"conv_e2e_1"}'
+printf '%s\n' '{"type":"tool_use","tool_name":"Read","input":{"file_path":"main.go"}}'
+printf '%s\n' '{"type":"result","conversation_id":"conv_e2e_1","result":"Need choice.\n___aptask-result\n{\"status\":\"needs_input\",\"summary\":\"Clarification needed\",\"question\":\"Should Feature return ok?\"}\n___"}'
+`, "___", "```")
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	apiClient := client.New(cfg.ServerURL, cfg.WorkerToken)
+	execReal := daemon.NewRunnerExecutor(apiClient)
+	execReal.GracePeriod = 200 * time.Millisecond
+	execReal.RunnerFactory = func(rt protocol.RunnerType) (runner.Runner, error) {
+		return runner.New(rt, runner.WithBinaryPath(fakeAgy))
+	}
+
+	d := daemon.New(daemon.Options{
+		Config:            cfg,
+		Client:            apiClient,
+		Worktrees:         worktree.NewManager(cfg.WorktreesDir),
+		Executor:          execReal,
+		HeartbeatInterval: 200 * time.Millisecond,
+		PollInterval:      5 * time.Second,
+	})
+	daemonCtx, daemonCancel := context.WithCancel(context.Background())
+	daemonDone := make(chan error, 1)
+	go func() { daemonDone <- d.Run(daemonCtx) }()
+	t.Cleanup(func() {
+		daemonCancel()
+		<-daemonDone
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !srv.Hub().IsWorkerConnected(wrkOut.Worker.ID) {
+		if time.Now().After(deadline) {
+			t.Fatal("daemon did not connect to WS hub")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// 5. Create ready task -> should reach needs_input with conv_e2e_1 and an AI comment.
+	var taskOut struct{ Task protocol.Task `json:"task"` }
+	if code := doAPI(t, http.MethodPost, ts.URL+"/api/tasks", loginOut.Token, map[string]any{
+		"project_id":   projOut.Project.ID,
+		"component_id": comp.ID,
+		"title":        "Implement Feature",
+		"status":       "ready",
+	}, &taskOut); code != http.StatusCreated {
+		t.Fatalf("create task code = %d", code)
+	}
+
+	var detail protocol.TaskDetail
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		doAPI(t, http.MethodGet, ts.URL+"/api/tasks/"+taskOut.Task.ID, loginOut.Token, nil, &detail)
+		if detail.Task.Status == protocol.TaskStatusNeedsInput {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task did not reach needs_input; got %+v", detail.Task)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	if detail.Task.AISessionID != "conv_e2e_1" {
+		t.Fatalf("expected ai_session_id conv_e2e_1, got %q", detail.Task.AISessionID)
+	}
+	if detail.Task.PendingQuestion != "Should Feature return ok?" {
+		t.Fatalf("unexpected pending_question: %q", detail.Task.PendingQuestion)
+	}
+	if len(detail.Comments) != 1 || detail.Comments[0].AuthorType != protocol.CommentAuthorAI {
+		t.Fatalf("expected 1 AI comment on needs_input, got %+v", detail.Comments)
+	}
+
+	// Verify GET /api/worker/tasks/{id} works by both task ID and #seq for `aptask attach`.
+	lookupBySeq, err := apiClient.GetTask(context.Background(), "#1")
+	if err != nil || lookupBySeq.Task.ID != taskOut.Task.ID || lookupBySeq.Task.AISessionID != "conv_e2e_1" {
+		t.Fatalf("worker GetTask(#1) failed: resp=%+v err=%v", lookupBySeq, err)
+	}
+
+	// 6. Human replies with triggers_resume=true -> daemon resumes --conversation conv_e2e_1, commits, pushes -> in_review.
+	if code := doAPI(t, http.MethodPost, ts.URL+"/api/tasks/"+taskOut.Task.ID+"/comments", loginOut.Token, map[string]any{
+		"body":            "Yes, return ok.",
+		"triggers_resume": true,
+	}, nil); code != http.StatusCreated {
+		t.Fatalf("post resume comment code = %d", code)
+	}
+
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		doAPI(t, http.MethodGet, ts.URL+"/api/tasks/"+taskOut.Task.ID, loginOut.Token, nil, &detail)
+		if detail.Task.Status == protocol.TaskStatusInReview {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("resumed task did not reach in_review; got %+v", detail.Task)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	if detail.Task.ResultSummary != "Added Feature() in feature.go" {
+		t.Fatalf("unexpected result_summary: %q", detail.Task.ResultSummary)
+	}
+	if len(detail.Comments) < 3 || detail.Comments[len(detail.Comments)-1].AuthorType != protocol.CommentAuthorAI {
+		t.Fatalf("expected AI review comment after resume, got %+v", detail.Comments)
+	}
+
+	// Verify the feature branch was pushed to bare remote with feature.go!
+	tree := runGitCmd(bareDir, "ls-tree", "-r", "--name-only", detail.Task.BranchName)
+	if !strings.Contains(tree, "feature.go") {
+		t.Fatalf("expected feature.go pushed to bare remote branch %s; got:\n%s", detail.Task.BranchName, tree)
+	}
+
+	// 7. Remote cancel kills running fake agy process cleanly while preserving early ai_session_id.
+	var task2Out struct{ Task protocol.Task `json:"task"` }
+	if code := doAPI(t, http.MethodPost, ts.URL+"/api/tasks", loginOut.Token, map[string]any{
+		"project_id":   projOut.Project.ID,
+		"component_id": comp.ID,
+		"title":        "SLEEP_FOREVER task",
+		"status":       "ready",
+	}, &task2Out); code != http.StatusCreated {
+		t.Fatalf("create task 2 code = %d", code)
+	}
+
+	// Wait until early ai_session_id conv_cancel_99 is recorded on server.
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		var d2 protocol.TaskDetail
+		doAPI(t, http.MethodGet, ts.URL+"/api/tasks/"+task2Out.Task.ID, loginOut.Token, nil, &d2)
+		if d2.Task.Status == protocol.TaskStatusInProgress && d2.Task.AISessionID == "conv_cancel_99" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task 2 never captured early session id; got %+v", d2.Task)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	if code := doAPI(t, http.MethodPost, ts.URL+"/api/tasks/"+task2Out.Task.ID+"/cancel", loginOut.Token, nil, nil); code != http.StatusOK {
+		t.Fatalf("cancel task 2 code = %d", code)
+	}
+
+	// Verify task stays failed with session preserved and worktree intact.
+	time.Sleep(300 * time.Millisecond)
+	var d2 protocol.TaskDetail
+	doAPI(t, http.MethodGet, ts.URL+"/api/tasks/"+task2Out.Task.ID, loginOut.Token, nil, &d2)
+	if d2.Task.Status != protocol.TaskStatusFailed || d2.Task.AISessionID != "conv_cancel_99" {
+		t.Fatalf("expected failed task with preserved session id, got %+v", d2.Task)
+	}
+	wtMgr := worktree.NewManager(cfg.WorktreesDir)
+	wtInfo, found := wtMgr.FindWorktreeByTaskID(context.Background(), task2Out.Task.ID)
+	if !found {
+		t.Fatalf("expected worktree preserved after cancel")
+	}
+	meta, err := worktree.LoadSessionMetadata(wtInfo.Path)
+	if err != nil || meta.AISessionID != "conv_cancel_99" {
+		t.Fatalf("expected local .aptask/session.json with conv_cancel_99, got meta=%+v err=%v", meta, err)
 	}
 }

@@ -121,7 +121,7 @@ func New(opts Options) *Daemon {
 	}
 	exec := opts.Executor
 	if exec == nil {
-		exec = Phase2StubExecutor{Client: opts.Client}
+		exec = NewRunnerExecutor(opts.Client)
 	}
 	wt := opts.Worktrees
 	if wt == nil {
@@ -506,8 +506,13 @@ func (d *Daemon) executeClaimedTask(parentCtx context.Context, claimed protocol.
 	batcher.Flush()
 
 	if execErr != nil && !errors.Is(taskCtx.Err(), context.Canceled) {
-		d.logger.Printf("task %s execution failed: %v", task.ID, execErr)
-		d.failTask(context.Background(), task.ID, run.ID, execErr.Error())
+		var alreadyReported *AlreadyReportedError
+		if !errors.As(execErr, &alreadyReported) {
+			d.logger.Printf("task %s execution failed: %v", task.ID, execErr)
+			d.failTask(context.Background(), task.ID, run.ID, execErr.Error())
+		} else {
+			d.logger.Printf("task %s ended with reported error: %v", task.ID, execErr)
+		}
 	}
 }
 

@@ -29,14 +29,14 @@ Development is structured into 6 incremental, end-to-end verifiable phases.
 
 ---
 
-## Phase 3: AI CLI Runner Adapters (`agy` & `claude`), PR Automation & OS Service
-- [ ] Unified `Runner` interface with guardrail system prompts, process-group management, and execution timeouts
-- [ ] `agy` adapter (`stream-json` event parser, `conversation_id` capture, `--conversation` resumption)
-- [ ] `claude` adapter (`stream-json` event parser, `session_id` capture, `--resume` resumption)
-- [ ] Live batched step/log streaming (`task.log_batch`) and remote task cancellation (`task.cancel`)
-- [ ] Automated commit, branch push, and GitHub PR creation (`gh` CLI + GitHub REST API / compare link fallback)
-- [ ] Interactive local session takeover via `aptask attach <task-id>`
-- [ ] Background OS daemon installer (`aptask service install|start|stop|status|logs` for macOS `launchd` and Linux `systemd`)
+## Phase 3: AI CLI Runner Adapters (`agy` & `claude`), PR Automation & OS Service ✅
+- [x] Unified `Runner` interface with guardrail system prompts, process-group management, and execution timeouts
+- [x] `agy` adapter (`stream-json` event parser, `conversation_id` capture, `--conversation` resumption)
+- [x] `claude` adapter (`stream-json` event parser, `session_id` capture, `--resume` resumption)
+- [x] Live batched step/log streaming (`task.log_batch`) and remote task cancellation (`task.cancel`)
+- [x] Automated commit, branch push, and GitHub PR creation (`gh` CLI + GitHub REST API / compare link fallback)
+- [x] Interactive local session takeover via `aptask attach <task-id>`
+- [x] Background OS daemon installer (`aptask service install|start|stop|status|logs` for macOS `launchd` and Linux `systemd`)
 
 ---
 

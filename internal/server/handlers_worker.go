@@ -47,7 +47,7 @@ func (s *Server) handleWorkerUpdateTask(w http.ResponseWriter, r *http.Request) 
 	}
 
 	worker := currentWorker(r)
-	task, err := s.store.UpdateTaskByWorker(r.Context(), worker.ID, r.PathValue("id"), req)
+	task, aiComment, err := s.store.UpdateTaskByWorker(r.Context(), worker.ID, r.PathValue("id"), req)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "task not found")
@@ -62,7 +62,35 @@ func (s *Server) handleWorkerUpdateTask(w http.ResponseWriter, r *http.Request) 
 	}
 
 	s.hub.BroadcastClients(protocol.EventTaskUpdated, protocol.TaskUpdatedPayload{Task: task})
+	if aiComment != nil {
+		s.hub.BroadcastClients(protocol.EventCommentCreated, protocol.CommentCreatedPayload{
+			TaskID:  task.ID,
+			Comment: *aiComment,
+			Task:    task,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"task": task})
+}
+
+func (s *Server) handleWorkerGetTask(w http.ResponseWriter, r *http.Request) {
+	worker := currentWorker(r)
+	task, comp, err := s.store.ResolveTaskForWorker(r.Context(), worker.ID, r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "multiple tasks match that sequence number; specify the full task id (tsk_...)")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to load task")
+		return
+	}
+	writeJSON(w, http.StatusOK, protocol.WorkerTaskDetailResponse{
+		Task:      task,
+		Component: comp,
+	})
 }
 
 func (s *Server) handleWorkerCleanupTasks(w http.ResponseWriter, r *http.Request) {

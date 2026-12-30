@@ -1,0 +1,263 @@
+package runner
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"aptask/internal/protocol"
+)
+
+// PromptInput carries all task context needed to build an initial or resumed prompt.
+type PromptInput struct {
+	Task            protocol.Task
+	Component       protocol.Component
+	Comments        []protocol.TaskComment
+	AttachmentPaths []string
+	WorktreePath    string
+	BaseBranch      string
+	BranchName      string
+	IsResume        bool
+}
+
+const resultContractInstructions = `When you finish your turn, you MUST conclude your final message with a single fenced JSON block using the exact fence tag ` + "`aptask-result`" + `:
+
+` + "```aptask-result" + `
+{
+  "status": "completed",
+  "summary": "Concise markdown summary of changes made and tests/checks run",
+  "question": "",
+  "commit_message": "feat: concise imperative commit message"
+}
+` + "```" + `
+
+Rules for the result block:
+- Set "status" to "completed" when the requested work is finished and ready for human review.
+- Set "status" to "needs_input" ONLY when a genuine ambiguity or missing decision blocks you from proceeding safely; put your clear, specific question in "question" and keep "summary" brief.
+- Keep "commit_message" short, imperative, and single-line (no quotes or shell metacharacters).`
+
+// BuildSystemPrompt builds the guardrail system prompt enforced on every autonomous task run.
+func BuildSystemPrompt(worktreePath, baseBranch, branchName string) string {
+	var sb strings.Builder
+	sb.WriteString("You are an autonomous software engineering agent executed by aptask inside an isolated git worktree.\n\n")
+	sb.WriteString("MANDATORY SAFETY GUARDRAILS:\n")
+	sb.WriteString(fmt.Sprintf("1. Strictly operate inside the current git worktree directory (%s). NEVER read, modify, or delete files in parent directories or the developer's primary checkout.\n", worktreePath))
+	sb.WriteString(fmt.Sprintf("2. Stay on the assigned task branch (%s). NEVER switch to or modify %s, main, or master.\n", branchName, baseBranch))
+	sb.WriteString("3. NEVER run `git push --force`, NEVER push directly to `main`/`master` or the base branch, and NEVER open PRs yourself — aptask automatically commits, pushes this task branch, and creates the PR after you finish.\n")
+	sb.WriteString("4. NEVER run destructive external infrastructure, production deployment, or database wipe commands.\n")
+	sb.WriteString("5. Verify your changes with appropriate build/test commands in this repository before concluding.\n\n")
+	sb.WriteString(resultContractInstructions)
+	return sb.String()
+}
+
+// BuildTaskPrompt constructs either an initial task brief or a concise follow-up resume prompt.
+func BuildTaskPrompt(in PromptInput) string {
+	if in.IsResume {
+		return buildResumePrompt(in)
+	}
+	return buildInitialPrompt(in)
+}
+
+func buildInitialPrompt(in PromptInput) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("# aptask Task #%d: %s\n\n", in.Task.SeqNum, strings.TrimSpace(in.Task.Title)))
+	sb.WriteString(fmt.Sprintf("- **Task ID:** `%s`\n", in.Task.ID))
+	if in.Component.Name != "" {
+		sb.WriteString(fmt.Sprintf("- **Component:** %s (`%s`)\n", in.Component.Name, in.Component.Slug))
+	}
+	sb.WriteString(fmt.Sprintf("- **Priority:** %s\n", in.Task.Priority))
+	sb.WriteString(fmt.Sprintf("- **Branch:** `%s` (base: `%s`)\n", in.BranchName, in.BaseBranch))
+	sb.WriteString(fmt.Sprintf("- **Worktree:** `%s`\n", in.WorktreePath))
+
+	if desc := strings.TrimSpace(in.Task.Description); desc != "" {
+		sb.WriteString("\n## Description\n\n")
+		sb.WriteString(desc)
+		sb.WriteString("\n")
+	}
+
+	if len(in.Comments) > 0 {
+		sb.WriteString("\n## Discussion History\n\n")
+		for _, c := range in.Comments {
+			author := string(c.AuthorType)
+			if c.AuthorName != "" {
+				author = c.AuthorName
+			}
+			sb.WriteString(fmt.Sprintf("- **%s**: %s\n", author, strings.TrimSpace(c.Body)))
+		}
+	}
+
+	if len(in.AttachmentPaths) > 0 {
+		sb.WriteString("\n## Attached Files (in worktree)\n\n")
+		sb.WriteString("Inspect these local files if relevant to the task:\n")
+		for _, p := range in.AttachmentPaths {
+			rel := p
+			if in.WorktreePath != "" {
+				if r, err := filepath.Rel(in.WorktreePath, p); err == nil && !strings.HasPrefix(r, "..") {
+					rel = r
+				}
+			}
+			sb.WriteString(fmt.Sprintf("- `%s`\n", rel))
+		}
+	}
+
+	sb.WriteString("\nPlease implement the requested task in this worktree, run relevant tests/checks, and finish with the `aptask-result` JSON block.\n")
+	return sb.String()
+}
+
+func buildResumePrompt(in PromptInput) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("# aptask Follow-Up for Task #%d: %s\n\n", in.Task.SeqNum, strings.TrimSpace(in.Task.Title)))
+
+	// Collect user comments posted since the last AI comment (or all user comments if none).
+	lastAIIdx := -1
+	for i := len(in.Comments) - 1; i >= 0; i-- {
+		if in.Comments[i].AuthorType == protocol.CommentAuthorAI {
+			lastAIIdx = i
+			break
+		}
+	}
+
+	var followUps []protocol.TaskComment
+	for i := lastAIIdx + 1; i < len(in.Comments); i++ {
+		if in.Comments[i].AuthorType == protocol.CommentAuthorUser {
+			followUps = append(followUps, in.Comments[i])
+		}
+	}
+	if len(followUps) == 0 && len(in.Comments) > 0 {
+		followUps = append(followUps, in.Comments[len(in.Comments)-1])
+	}
+
+	if len(followUps) > 0 {
+		sb.WriteString("The reviewer provided the following response / revision feedback:\n\n")
+		for _, c := range followUps {
+			author := "Reviewer"
+			if c.AuthorName != "" {
+				author = c.AuthorName
+			}
+			sb.WriteString(fmt.Sprintf("**%s:**\n%s\n\n", author, strings.TrimSpace(c.Body)))
+		}
+	} else {
+		sb.WriteString("Please continue and complete this task in the existing worktree.\n\n")
+	}
+
+	if len(in.AttachmentPaths) > 0 {
+		sb.WriteString("Attached files available under `.aptask/attachments/`:\n")
+		for _, p := range in.AttachmentPaths {
+			sb.WriteString(fmt.Sprintf("- `%s`\n", p))
+		}
+		sb.WriteString("\n")
+	}
+
+	sb.WriteString("Continue working strictly inside this worktree on branch `")
+	sb.WriteString(in.BranchName)
+	sb.WriteString("`, verify your changes, and conclude with the `aptask-result` JSON block.\n")
+	return sb.String()
+}
+
+var (
+	aptaskResultBlockRe = regexp.MustCompile("(?s)```aptask-result\\s*\\n(.*?)\\n?```")
+	genericJSONBlockRe  = regexp.MustCompile("(?s)```(?:json)?\\s*\\n(\\{.*?\\})\\s*\\n?```")
+)
+
+// ParseOutcome extracts the final structured aptask-result block from an agent's output.
+// If the model omits the structured block, it falls back gracefully to OutcomeCompleted.
+func ParseOutcome(finalText string, fallbackSeq int, fallbackTitle string) ParsedOutcome {
+	defaultCommit := DefaultCommitMessage(fallbackSeq, fallbackTitle)
+
+	// 1. Prefer the last explicit ```aptask-result``` block.
+	if matches := aptaskResultBlockRe.FindAllStringSubmatch(finalText, -1); len(matches) > 0 {
+		for i := len(matches) - 1; i >= 0; i-- {
+			if out, ok := decodeOutcomeJSON(matches[i][1], defaultCommit); ok {
+				return out
+			}
+		}
+	}
+
+	// 2. Fallback to the last ```json``` block that looks like an aptask result payload.
+	if matches := genericJSONBlockRe.FindAllStringSubmatch(finalText, -1); len(matches) > 0 {
+		for i := len(matches) - 1; i >= 0; i-- {
+			if out, ok := decodeOutcomeJSON(matches[i][1], defaultCommit); ok {
+				return out
+			}
+		}
+	}
+
+	// 3. Fallback if the entire finalText is raw JSON.
+	if trimmed := strings.TrimSpace(finalText); strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+		if out, ok := decodeOutcomeJSON(trimmed, defaultCommit); ok {
+			return out
+		}
+	}
+
+	// 4. Graceful plain-text fallback.
+	summary := strings.TrimSpace(finalText)
+	if summary == "" {
+		summary = "Completed task changes."
+	}
+	if len(summary) > 4000 {
+		summary = summary[:4000] + "\n\n...(truncated)"
+	}
+	return ParsedOutcome{
+		Status:        OutcomeCompleted,
+		Summary:       summary,
+		CommitMessage: defaultCommit,
+		Structured:    false,
+	}
+}
+
+func decodeOutcomeJSON(raw, defaultCommit string) (ParsedOutcome, bool) {
+	var parsed ParsedOutcome
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &parsed); err != nil {
+		return ParsedOutcome{}, false
+	}
+
+	status := OutcomeStatus(strings.ToLower(strings.TrimSpace(string(parsed.Status))))
+	switch status {
+	case OutcomeCompleted, OutcomeNeedsInput:
+		parsed.Status = status
+	default:
+		return ParsedOutcome{}, false
+	}
+
+	parsed.Summary = strings.TrimSpace(parsed.Summary)
+	parsed.Question = strings.TrimSpace(parsed.Question)
+	parsed.CommitMessage = sanitizeCommitMessage(parsed.CommitMessage, defaultCommit)
+	parsed.Structured = true
+
+	if parsed.Status == OutcomeNeedsInput && parsed.Question == "" {
+		if parsed.Summary != "" {
+			parsed.Question = parsed.Summary
+		} else {
+			parsed.Question = "The AI agent requested clarification before continuing."
+		}
+	}
+	if parsed.Status == OutcomeCompleted && parsed.Summary == "" {
+		parsed.Summary = "Completed task changes."
+	}
+	return parsed, true
+}
+
+// DefaultCommitMessage produces a clean commit subject such as "feat(task-#42): Fix login crash".
+func DefaultCommitMessage(seq int, title string) string {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		t = "implement task changes"
+	}
+	if seq > 0 {
+		return truncateSingleLine(fmt.Sprintf("feat(task-#%d): %s", seq, t), 72)
+	}
+	return truncateSingleLine(fmt.Sprintf("feat: %s", t), 72)
+}
+
+func sanitizeCommitMessage(msg, fallback string) string {
+	msg = strings.TrimSpace(msg)
+	if idx := strings.IndexAny(msg, "\r\n"); idx >= 0 {
+		msg = strings.TrimSpace(msg[:idx])
+	}
+	if msg == "" {
+		return fallback
+	}
+	return msg
+}

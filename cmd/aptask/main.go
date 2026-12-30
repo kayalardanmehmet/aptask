@@ -33,8 +33,10 @@ func main() {
 		err = cli.RunStatus(args, os.Stdout)
 	case "cleanup":
 		err = cli.RunCleanup(args, os.Stdout)
-	case "attach", "service":
-		fmt.Printf("[aptask %s] scheduled in Phase 3.\n", cmd)
+	case "attach":
+		err = cli.RunAttach(args, os.Stdin, os.Stdout, os.Stderr)
+	case "service":
+		err = cli.RunService(args, os.Stdout, os.Stderr)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", cmd)
 		printUsage()
@@ -59,8 +61,8 @@ Commands:
   daemon     Run the worker loop in the foreground
   status     Show bound repositories, active task, and local git worktrees
   cleanup    Remove local worktrees for completed or cancelled tasks
-  attach     Resume a task's AI session interactively in its git worktree (Phase 3)
-  service    Manage background OS service — launchd / systemd (Phase 3)
+  attach     Resume a task's AI session interactively in its git worktree
+  service    Manage background OS service — launchd / systemd
   version    Print CLI version
 `, protocol.Version)
 }

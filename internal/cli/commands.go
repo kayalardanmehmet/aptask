@@ -19,6 +19,8 @@ import (
 	"aptask/internal/cli/client"
 	"aptask/internal/cli/config"
 	"aptask/internal/cli/daemon"
+	"aptask/internal/cli/runner"
+	"aptask/internal/cli/service"
 	"aptask/internal/cli/worktree"
 	"aptask/internal/protocol"
 )
@@ -473,6 +475,274 @@ func RunDaemon(args []string, stdout io.Writer) error {
 		Worktrees: worktree.NewManager(cfg.WorktreesDir),
 	})
 	return d.Run(ctx)
+}
+
+// RunAttach opens an interactive agy or claude session inside the task's isolated git worktree.
+func RunAttach(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	var runnerFlag string
+	var positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-h" || arg == "--help":
+			fmt.Fprintln(stdout, "Usage: aptask attach <task-id|#seq> [--runner agy|claude]")
+			return nil
+		case arg == "--runner" && i+1 < len(args):
+			runnerFlag = args[i+1]
+			i++
+		case strings.HasPrefix(arg, "--runner="):
+			runnerFlag = strings.TrimPrefix(arg, "--runner=")
+		case strings.HasPrefix(arg, "-"):
+			return fmt.Errorf("unknown flag %q (usage: aptask attach <task-id|#seq> [--runner agy|claude])", arg)
+		default:
+			positional = append(positional, arg)
+		}
+	}
+	if len(positional) == 0 {
+		return errors.New("task ID is required (usage: aptask attach <task-id|#seq> [--runner agy|claude])")
+	}
+	taskRef := strings.TrimSpace(positional[0])
+
+	cfg, err := config.LoadGlobal()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	wtMgr := worktree.NewManager(cfg.WorktreesDir)
+	api := client.New(cfg.ServerURL, cfg.WorkerToken)
+
+	var (
+		task       protocol.Task
+		comp       protocol.Component
+		serverResp bool
+	)
+	if detail, err := api.GetTask(ctx, taskRef); err == nil {
+		task = detail.Task
+		comp = detail.Component
+		serverResp = true
+	} else {
+		// Graceful offline fallback if a matching local worktree already exists.
+		if info, ok := wtMgr.FindWorktreeByTaskID(ctx, taskRef); ok {
+			task.ID = info.TaskID
+			task.BranchName = info.Branch
+		} else {
+			return fmt.Errorf("failed to resolve task %q from server: %w", taskRef, err)
+		}
+	}
+
+	// Locate existing local worktree or materialize it from the bound repository.
+	var wtPath string
+	var repoCfg protocol.RepoBindingConfig
+	if binding, ok := cfg.FindRepoByComponentID(task.ComponentID); ok {
+		if rc, err := config.LoadRepoConfig(binding.LocalPath); err == nil {
+			repoCfg = rc
+		}
+		candidate := wtMgr.WorktreePath(binding.ComponentSlug, task.ID)
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			wtPath = candidate
+		} else if serverResp && task.BranchName != "" {
+			fmt.Fprintf(stdout, "Worktree not found locally; checking out branch %s...\n", task.BranchName)
+			slug := binding.ComponentSlug
+			if slug == "" {
+				slug = comp.Slug
+			}
+			baseBranch := repoCfg.BaseBranch
+			if baseBranch == "" {
+				baseBranch = comp.DefaultBranch
+			}
+			ensured, err := wtMgr.EnsureWorktree(ctx, worktree.EnsureOptions{
+				RepoPath:       binding.LocalPath,
+				ComponentSlug:  slug,
+				TaskID:         task.ID,
+				TaskSeq:        task.SeqNum,
+				TaskTitle:      task.Title,
+				ExistingBranch: task.BranchName,
+				BaseBranch:     baseBranch,
+				CopyFiles:      repoCfg.CopyFiles,
+				SetupCommand:   repoCfg.SetupCommand,
+			})
+			if err != nil {
+				return fmt.Errorf("prepare worktree for attach: %w", err)
+			}
+			wtPath = ensured.WorktreePath
+		}
+	}
+	if wtPath == "" {
+		if info, ok := wtMgr.FindWorktreeByTaskID(ctx, task.ID); ok {
+			wtPath = info.Path
+			if task.BranchName == "" {
+				task.BranchName = info.Branch
+			}
+		}
+	}
+	if wtPath == "" {
+		return fmt.Errorf("no local worktree found for task %s (has a worker claimed it on this machine?)", task.ID)
+	}
+
+	localMeta, _ := worktree.LoadSessionMetadata(wtPath)
+
+	sessionID := strings.TrimSpace(task.AISessionID)
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(localMeta.AISessionID)
+	}
+
+	var runnerType protocol.RunnerType
+	switch {
+	case strings.TrimSpace(runnerFlag) != "":
+		runnerType = protocol.RunnerType(strings.ToLower(strings.TrimSpace(runnerFlag)))
+	case strings.TrimSpace(task.RunnerType) != "":
+		runnerType = protocol.RunnerType(strings.ToLower(strings.TrimSpace(task.RunnerType)))
+	case localMeta.Runner.IsValid():
+		runnerType = localMeta.Runner
+	case repoCfg.Runner.IsValid():
+		runnerType = repoCfg.Runner
+	default:
+		runnerType = detectPreferredRunner()
+	}
+	if !runnerType.IsValid() {
+		return fmt.Errorf("invalid runner %q (expected 'agy' or 'claude')", runnerType)
+	}
+
+	adapter, err := runner.New(runnerType)
+	if err != nil {
+		return err
+	}
+	cmd, err := adapter.AttachCommand(wtPath, sessionID, repoCfg.ExtraArgs)
+	if err != nil {
+		return err
+	}
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+
+	fmt.Fprintf(stdout, "Attaching to task %s in %s\n", task.ID, wtPath)
+	if task.BranchName != "" {
+		fmt.Fprintf(stdout, "  Branch:  %s\n", task.BranchName)
+	}
+	fmt.Fprintf(stdout, "  Runner:  %s\n", runnerType)
+	if sessionID != "" {
+		fmt.Fprintf(stdout, "  Session: %s\n\n", sessionID)
+	} else {
+		fmt.Fprintf(stdout, "  Session: (none recorded yet — starting fresh interactive session)\n\n")
+	}
+
+	return cmd.Run()
+}
+
+// RunService manages the OS background daemon service (macOS launchd / Linux systemd).
+func RunService(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		printServiceUsage(stdout)
+		return nil
+	}
+
+	sub := args[0]
+	subArgs := args[1:]
+
+	opts, err := service.ResolveDefaultOptions()
+	if err != nil {
+		return err
+	}
+	mgr, err := service.New(opts)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	switch sub {
+	case "install":
+		if _, err := config.LoadGlobal(); err != nil {
+			return fmt.Errorf("cannot install service before logging in: %w", err)
+		}
+		if err := mgr.Install(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Installed and started aptask background service.\n")
+		fmt.Fprintf(stdout, "  Service file: %s\n", mgr.ServicePath())
+		fmt.Fprintf(stdout, "  Log file:     %s\n", mgr.LogPath())
+		return nil
+
+	case "uninstall":
+		if err := mgr.Uninstall(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Uninstalled aptask background service (%s).\n", mgr.ServicePath())
+		return nil
+
+	case "start":
+		if err := mgr.Start(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "Started aptask background service.")
+		return nil
+
+	case "stop":
+		if err := mgr.Stop(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "Stopped aptask background service.")
+		return nil
+
+	case "restart":
+		if err := mgr.Restart(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "Restarted aptask background service.")
+		return nil
+
+	case "status":
+		st, err := mgr.Status(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Platform:     %s\n", st.Platform)
+		fmt.Fprintf(stdout, "Installed:    %v\n", st.Installed)
+		fmt.Fprintf(stdout, "Running:      %v", st.Running)
+		if st.PID > 0 {
+			fmt.Fprintf(stdout, " (PID %d)", st.PID)
+		}
+		fmt.Fprintln(stdout)
+		if st.Detail != "" {
+			fmt.Fprintf(stdout, "State:        %s\n", st.Detail)
+		}
+		fmt.Fprintf(stdout, "Service file: %s\n", st.ServicePath)
+		fmt.Fprintf(stdout, "Log file:     %s\n", st.LogPath)
+		return nil
+
+	case "logs":
+		fs := flag.NewFlagSet("service logs", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		lines := fs.Int("n", service.DefaultLogLines, "number of trailing log lines to show")
+		follow := fs.Bool("f", false, "follow log output continuously")
+		followLong := fs.Bool("follow", false, "follow log output continuously")
+		if err := fs.Parse(subArgs); err != nil {
+			return err
+		}
+		return service.ReadLogs(ctx, mgr.LogPath(), *lines, *follow || *followLong, stdout)
+
+	default:
+		printServiceUsage(stderr)
+		return fmt.Errorf("unknown service subcommand %q", sub)
+	}
+}
+
+func printServiceUsage(w io.Writer) {
+	fmt.Fprint(w, `Usage: aptask service <subcommand> [options]
+
+Subcommands:
+  install     Install and start aptask daemon as an OS background service (launchd / systemd)
+  uninstall   Stop and remove the background service
+  start       Start the installed background service
+  stop        Stop the background service
+  restart     Restart the background service
+  status      Show background service installation and runtime status
+  logs        Show daemon logs (-n <lines>, -f/--follow)
+`)
 }
 
 func promptString(r *bufio.Reader, w io.Writer, label, defaultVal string) string {
