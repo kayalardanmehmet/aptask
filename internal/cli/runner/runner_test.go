@@ -69,11 +69,14 @@ func TestBuildPromptsAndParseOutcome(t *testing.T) {
 		t.Fatalf("resume prompt should only include comments after last AI turn: %s", resumePrompt)
 	}
 
-	// ParseOutcome: explicit aptask-result block (last block wins).
-	raw := "Thinking...\n```aptask-result\n{\"status\":\"needs_input\",\"question\":\"old\"}\n```\nDone!\n```aptask-result\n{\"status\":\"completed\",\"summary\":\"Fixed nil dereference\",\"commit_message\":\"fix: guard empty cart\"}\n```"
+	// ParseOutcome: explicit aptask-result block (last block wins), including attachments.
+	raw := "Thinking...\n```aptask-result\n{\"status\":\"needs_input\",\"question\":\"old\"}\n```\nDone!\n```aptask-result\n{\"status\":\"completed\",\"summary\":\"Fixed nil dereference\",\"commit_message\":\"fix: guard empty cart\",\"attachments\":[\".aptask/outputs/after.png\",\"test/golden.png\",\".aptask/outputs/after.png\",\" \"]}\n```"
 	out := runner.ParseOutcome(raw, 7, "Fix checkout crash")
 	if !out.Structured || out.Status != runner.OutcomeCompleted || out.Summary != "Fixed nil dereference" || out.CommitMessage != "fix: guard empty cart" {
 		t.Fatalf("unexpected parsed outcome: %+v", out)
+	}
+	if len(out.Attachments) != 2 || out.Attachments[0] != ".aptask/outputs/after.png" || out.Attachments[1] != "test/golden.png" {
+		t.Fatalf("unexpected parsed attachments: %+v", out.Attachments)
 	}
 
 	// ParseOutcome: needs_input.

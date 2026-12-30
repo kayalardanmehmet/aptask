@@ -71,6 +71,29 @@ func (s *Server) handleUploadTaskAttachments(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusInternalServerError, "failed to load task")
 		return
 	}
+	s.processAttachmentUpload(w, r, taskID)
+}
+
+func (s *Server) handleWorkerUploadTaskAttachments(w http.ResponseWriter, r *http.Request) {
+	worker := currentWorker(r)
+	taskID := r.PathValue("id")
+	task, err := s.store.GetTask(r.Context(), taskID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to load task")
+		return
+	}
+	if task.ClaimedByWorkerID == nil || *task.ClaimedByWorkerID != worker.ID {
+		writeError(w, http.StatusConflict, "task is not claimed by this worker")
+		return
+	}
+	s.processAttachmentUpload(w, r, taskID)
+}
+
+func (s *Server) processAttachmentUpload(w http.ResponseWriter, r *http.Request, taskID string) {
 
 	maxTotal := s.cfg.MaxUploadBytes*maxFilesPerUpload + (2 << 20)
 	r.Body = http.MaxBytesReader(w, r.Body, maxTotal)

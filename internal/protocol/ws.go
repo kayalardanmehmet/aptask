@@ -128,6 +128,7 @@ type WorkerTaskUpdateRequest struct {
 	ResultSummary   *string     `json:"result_summary,omitempty"`
 	PendingQuestion *string     `json:"pending_question,omitempty"`
 	AIComment       *string     `json:"ai_comment,omitempty"`
+	AttachmentIDs   []string    `json:"attachment_ids,omitempty"`
 	ExitCode        *int        `json:"exit_code,omitempty"`
 	RunStatus       string      `json:"run_status,omitempty"` // running, completed, needs_input, failed, cancelled
 }

@@ -664,23 +664,23 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 }
 
 // UpdateTaskByWorker lets the claiming worker record branch/session/status/run results
-// and optionally append an AI comment atomically. It also returns the task's prior status.
-func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string, req protocol.WorkerTaskUpdateRequest) (protocol.Task, protocol.TaskStatus, *protocol.TaskComment, error) {
+// and optionally append an AI comment (with linked attachments) atomically. It also returns the task's prior status.
+func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string, req protocol.WorkerTaskUpdateRequest) (protocol.Task, protocol.TaskStatus, *protocol.TaskComment, []protocol.TaskAttachment, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return protocol.Task{}, "", nil, err
+		return protocol.Task{}, "", nil, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	t, err := scanTask(tx.QueryRowContext(ctx, "SELECT "+taskSelectColumns+" FROM tasks WHERE id = ?", taskID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return protocol.Task{}, "", nil, ErrNotFound
+		return protocol.Task{}, "", nil, nil, ErrNotFound
 	}
 	if err != nil {
-		return protocol.Task{}, "", nil, err
+		return protocol.Task{}, "", nil, nil, err
 	}
 	if t.ClaimedByWorkerID == nil || *t.ClaimedByWorkerID != workerID {
-		return protocol.Task{}, "", nil, ErrConflict
+		return protocol.Task{}, "", nil, nil, ErrConflict
 	}
 
 	prevStatus := t.Status
@@ -715,10 +715,11 @@ func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string,
 		WHERE id = ?
 	`, t.BranchName, t.PRURL, t.AISessionID, string(t.Status), t.ResultSummary, t.PendingQuestion, t.UpdatedAt, t.CompletedAt, t.ID)
 	if err != nil {
-		return protocol.Task{}, "", nil, err
+		return protocol.Task{}, "", nil, nil, err
 	}
 
 	var aiComment *protocol.TaskComment
+	var linkedAttachments []protocol.TaskAttachment
 	if req.AIComment != nil && strings.TrimSpace(*req.AIComment) != "" {
 		c := protocol.TaskComment{
 			ID:         NewID("cmt"),
@@ -732,9 +733,46 @@ func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string,
 			VALUES (?, ?, ?, NULL, ?, 0, ?)
 		`, c.ID, c.TaskID, string(c.AuthorType), c.Body, c.CreatedAt)
 		if err != nil {
-			return protocol.Task{}, "", nil, err
+			return protocol.Task{}, "", nil, nil, err
 		}
 		aiComment = &c
+
+		seenAtt := make(map[string]struct{}, len(req.AttachmentIDs))
+		for _, rawID := range req.AttachmentIDs {
+			attID := strings.TrimSpace(rawID)
+			if attID == "" {
+				continue
+			}
+			if _, dup := seenAtt[attID]; dup {
+				continue
+			}
+			seenAtt[attID] = struct{}{}
+
+			res, linkErr := tx.ExecContext(ctx, `
+				UPDATE task_attachments
+				SET comment_id = ?
+				WHERE id = ? AND task_id = ? AND comment_id IS NULL
+			`, c.ID, attID, t.ID)
+			if linkErr != nil {
+				return protocol.Task{}, "", nil, nil, linkErr
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				var a protocol.TaskAttachment
+				var cid sql.NullString
+				if scanErr := tx.QueryRowContext(ctx, `
+					SELECT id, task_id, comment_id, file_name, mime_type, size_bytes, storage_key, created_at
+					FROM task_attachments
+					WHERE id = ?
+				`, attID).Scan(&a.ID, &a.TaskID, &cid, &a.FileName, &a.MimeType, &a.SizeBytes, &a.StorageKey, &a.CreatedAt); scanErr == nil {
+					if cid.Valid {
+						v := cid.String
+						a.CommentID = &v
+					}
+					a.CreatedAt = a.CreatedAt.UTC()
+					linkedAttachments = append(linkedAttachments, a)
+				}
+			}
+		}
 	}
 
 	if req.RunID != "" {
@@ -764,14 +802,14 @@ func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string,
 			WHERE id = ? AND task_id = ? AND worker_id = ?
 		`, t.AISessionID, t.AISessionID, runStatus, runStatus, req.ExitCode, finishedAt, req.RunID, t.ID, workerID)
 		if err != nil {
-			return protocol.Task{}, "", nil, err
+			return protocol.Task{}, "", nil, nil, err
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return protocol.Task{}, "", nil, err
+		return protocol.Task{}, "", nil, nil, err
 	}
-	return t, prevStatus, aiComment, nil
+	return t, prevStatus, aiComment, linkedAttachments, nil
 }
 
 // StopInProgressTask transitions an actively running task to 'failed' (preserving worktree/session)

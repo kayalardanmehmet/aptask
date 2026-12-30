@@ -156,6 +156,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/worker/tasks/{id}", s.requireWorker(s.handleWorkerGetTask))
 	s.mux.HandleFunc("PATCH /api/worker/tasks/{id}", s.requireWorker(s.handleWorkerUpdateTask))
 	s.mux.HandleFunc("GET /api/worker/tasks/cleanup", s.requireWorker(s.handleWorkerCleanupTasks))
+	s.mux.HandleFunc("POST /api/worker/tasks/{id}/attachments", s.requireWorker(s.handleWorkerUploadTaskAttachments))
 	s.mux.HandleFunc("GET /api/worker/attachments/{id}", s.requireWorker(s.handleWorkerDownloadAttachment))
 
 	// WebSocket Channels

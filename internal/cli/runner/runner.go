@@ -27,6 +27,7 @@ type ParsedOutcome struct {
 	Summary       string        `json:"summary"`
 	Question      string        `json:"question"`
 	CommitMessage string        `json:"commit_message"`
+	Attachments   []string      `json:"attachments,omitempty"`
 	Structured    bool          `json:"-"`
 }
 

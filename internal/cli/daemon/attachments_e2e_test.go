@@ -48,8 +48,25 @@ func (c *captureRunner) Run(_ context.Context, req runner.RunRequest) (runner.Ru
 		}
 	}
 
-	// Make a small code change so DeliverChanges commits without committing .aptask/attachments/.
+	// Make a small code change and also produce two output PNG screenshots:
+	// 1. A committed golden screenshot referenced in Outcome.Attachments
+	// 2. A gitignored preview screenshot saved in .aptask/outputs/ (auto-discovered)
 	_ = os.WriteFile(filepath.Join(req.WorkDir, "fix.txt"), []byte("fixed from screenshot\n"), 0o644)
+	outPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+		0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+		0x42, 0x60, 0x82,
+	}
+	_ = os.MkdirAll(filepath.Join(req.WorkDir, "goldens"), 0o755)
+	_ = os.WriteFile(filepath.Join(req.WorkDir, "goldens", "wallet-after.png"), outPNG, 0o644)
+	_ = os.MkdirAll(filepath.Join(req.WorkDir, ".aptask", "outputs"), 0o755)
+	_ = os.WriteFile(filepath.Join(req.WorkDir, ".aptask", "outputs", "preview.png"), outPNG, 0o644)
 
 	c.mu.Lock()
 	c.capturedReqs = append(c.capturedReqs, req)
@@ -63,6 +80,7 @@ func (c *captureRunner) Run(_ context.Context, req runner.RunRequest) (runner.Ru
 			Status:        runner.OutcomeCompleted,
 			Summary:       "Inspected attachment and fixed layout.",
 			CommitMessage: "fix: resolve layout issue from screenshot",
+			Attachments:   []string{"goldens/wallet-after.png", "../outside-escape.png"},
 			Structured:    true,
 		},
 	}, nil
@@ -239,7 +257,7 @@ func TestPhase5DaemonAttachmentSyncEndToEnd(t *testing.T) {
 		t.Fatalf("expected prompt to reference %q; prompt:\n%s", expectedPromptPath, capRunner.capturedReqs[0].Prompt)
 	}
 
-	// Verify .aptask/attachments/ was NOT committed to git!
+	// Verify .aptask/attachments/ and .aptask/outputs/ were NOT committed to git!
 	showCmd := exec.Command("git", "show", "--stat", "--name-only", "HEAD")
 	showCmd.Dir = capRunner.capturedReqs[0].WorkDir
 	out, err := showCmd.CombinedOutput()
@@ -248,5 +266,59 @@ func TestPhase5DaemonAttachmentSyncEndToEnd(t *testing.T) {
 	}
 	if strings.Contains(string(out), ".aptask") || !strings.Contains(string(out), "fix.txt") {
 		t.Fatalf("unexpected committed files:\n%s", string(out))
+	}
+
+	// Verify the worker uploaded both AI output PNGs (declared golden + auto-discovered .aptask/outputs/)
+	// and linked them to the AI comment, while ignoring the path-traversal entry and not re-uploading input.
+	var aiCommentID string
+	for _, c := range detail.Comments {
+		if c.AuthorType == protocol.CommentAuthorAI {
+			aiCommentID = c.ID
+		}
+	}
+	if aiCommentID == "" {
+		t.Fatalf("expected AI comment on completed task")
+	}
+	linkedByName := make(map[string]protocol.TaskAttachment)
+	for _, a := range detail.Attachments {
+		if a.CommentID != nil && *a.CommentID == aiCommentID {
+			linkedByName[a.FileName] = a
+		}
+	}
+	if len(linkedByName) != 2 {
+		t.Fatalf("expected 2 AI output attachments linked to comment %s, got %+v (all=%+v)", aiCommentID, linkedByName, detail.Attachments)
+	}
+	for _, wantName := range []string{"wallet-after.png", "preview.png"} {
+		att, ok := linkedByName[wantName]
+		if !ok {
+			t.Fatalf("missing expected AI attachment %q in %+v", wantName, linkedByName)
+		}
+		if att.MimeType != "image/png" {
+			t.Fatalf("expected image/png for %s, got %s", wantName, att.MimeType)
+		}
+		dlReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/attachments/"+att.ID, nil)
+		dlReq.Header.Set("Authorization", "Bearer "+loginOut.Token)
+		dlResp, dlErr := http.DefaultClient.Do(dlReq)
+		if dlErr != nil || dlResp.StatusCode != http.StatusOK {
+			t.Fatalf("download AI attachment %s failed: err=%v resp=%v", wantName, dlErr, dlResp)
+		}
+		dlResp.Body.Close()
+	}
+
+	// Verify .aptask/outputs/preview.png was cleaned up after upload so resumes will not duplicate it.
+	if _, err := os.Stat(filepath.Join(capRunner.capturedReqs[0].WorkDir, ".aptask", "outputs", "preview.png")); !os.IsNotExist(err) {
+		t.Fatalf("expected consumed .aptask/outputs/preview.png to be removed after upload")
+	}
+
+	// Verify an unrelated worker cannot upload attachments to a task it has not claimed (409 Conflict).
+	var otherWorker struct {
+		Token string `json:"token"`
+	}
+	doAPI(t, http.MethodPost, ts.URL+"/api/workers", loginOut.Token, map[string]any{"name": "OtherWorker"}, &otherWorker)
+	otherClient := client.New(ts.URL, otherWorker.Token)
+	tmpFile := filepath.Join(tmp, "unclaimed.png")
+	_ = os.WriteFile(tmpFile, pngBytes, 0o644)
+	if _, err := otherClient.UploadTaskAttachments(context.Background(), taskOut.Task.ID, []string{tmpFile}); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("expected 409 Conflict for unclaimed worker upload, got: %v", err)
 	}
 }

@@ -29,14 +29,16 @@ const resultContractInstructions = `When you finish your turn, you MUST conclude
   "status": "completed",
   "summary": "Concise markdown summary of changes made and tests/checks run",
   "question": "",
-  "commit_message": "feat: concise imperative commit message"
+  "commit_message": "feat: concise imperative commit message",
+  "attachments": []
 }
 ` + "```" + `
 
 Rules for the result block:
 - Set "status" to "completed" when the requested work is finished and ready for human review.
 - Set "status" to "needs_input" ONLY when a genuine ambiguity or missing decision blocks you from proceeding safely; put your clear, specific question in "question" and keep "summary" brief.
-- Keep "commit_message" short, imperative, and single-line (no quotes or shell metacharacters).`
+- Keep "commit_message" short, imperative, and single-line (no quotes or shell metacharacters).
+- To attach screenshots, golden test images, logs, or output files to your reply so the team can view them directly in the aptask UI, save them inside this worktree (e.g. under ` + "`.aptask/outputs/`" + `, which is gitignored automatically, or any worktree path such as a golden test PNG) and list their worktree-relative paths in "attachments" (e.g. ` + "`[\".aptask/outputs/after.png\"]`" + ` or ` + "`[\"test/goldens/wallet.png\"]`" + `). aptask automatically uploads them and links them to your comment. Supported formats: PNG, JPEG, WebP, GIF, PDF, TXT, MD, JSON, CSV, YAML, XML.`
 
 // BuildSystemPrompt builds the guardrail system prompt enforced on every autonomous task run.
 func BuildSystemPrompt(worktreePath, baseBranch, branchName string) string {
@@ -229,6 +231,22 @@ func decodeOutcomeJSON(raw, defaultCommit string) (ParsedOutcome, bool) {
 	parsed.Summary = strings.TrimSpace(parsed.Summary)
 	parsed.Question = strings.TrimSpace(parsed.Question)
 	parsed.CommitMessage = sanitizeCommitMessage(parsed.CommitMessage, defaultCommit)
+	if len(parsed.Attachments) > 0 {
+		seen := make(map[string]struct{}, len(parsed.Attachments))
+		cleanAtts := make([]string, 0, len(parsed.Attachments))
+		for _, rawPath := range parsed.Attachments {
+			p := strings.TrimSpace(rawPath)
+			if p == "" {
+				continue
+			}
+			if _, dup := seen[p]; dup {
+				continue
+			}
+			seen[p] = struct{}{}
+			cleanAtts = append(cleanAtts, p)
+		}
+		parsed.Attachments = cleanAtts
+	}
 	parsed.Structured = true
 
 	if parsed.Status == OutcomeNeedsInput && parsed.Question == "" {

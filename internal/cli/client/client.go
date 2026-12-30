@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -175,6 +176,77 @@ func (c *Client) DownloadAttachment(ctx context.Context, attachmentID, destPath 
 	}
 	cleanup = false
 	return nil
+}
+
+// UploadTaskAttachments uploads one or more local files to POST /api/worker/tasks/{id}/attachments
+// for a task currently claimed by this worker.
+func (c *Client) UploadTaskAttachments(ctx context.Context, taskID string, filePaths []string) ([]protocol.TaskAttachment, error) {
+	if len(filePaths) == 0 {
+		return nil, nil
+	}
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	for _, p := range filePaths {
+		f, err := os.Open(p)
+		if err != nil {
+			return nil, fmt.Errorf("open %s: %w", p, err)
+		}
+		part, err := mw.CreateFormFile("files", filepath.Base(p))
+		if err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("create multipart field for %s: %w", p, err)
+		}
+		if _, err := io.Copy(part, f); err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("read %s: %w", p, err)
+		}
+		_ = f.Close()
+	}
+	if err := mw.Close(); err != nil {
+		return nil, fmt.Errorf("finalize multipart upload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		c.BaseURL+"/api/worker/tasks/"+url.PathEscape(taskID)+"/attachments",
+		&body,
+	)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+
+	res, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		var errPayload struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &errPayload)
+		return nil, &APIError{
+			StatusCode: res.StatusCode,
+			Message:    errPayload.Error,
+		}
+	}
+
+	var out struct {
+		Attachments []protocol.TaskAttachment `json:"attachments"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("decode upload response: %w", err)
+	}
+	return out.Attachments, nil
 }
 
 // WorkerWSURL returns the WebSocket URL for /api/ws/worker derived from BaseURL.

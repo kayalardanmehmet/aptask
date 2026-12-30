@@ -47,7 +47,7 @@ func (s *Server) handleWorkerUpdateTask(w http.ResponseWriter, r *http.Request) 
 	}
 
 	worker := currentWorker(r)
-	task, prevStatus, aiComment, err := s.store.UpdateTaskByWorker(r.Context(), worker.ID, r.PathValue("id"), req)
+	task, prevStatus, aiComment, linkedAttachments, err := s.store.UpdateTaskByWorker(r.Context(), worker.ID, r.PathValue("id"), req)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "task not found")
@@ -67,6 +67,12 @@ func (s *Server) handleWorkerUpdateTask(w http.ResponseWriter, r *http.Request) 
 			TaskID:  task.ID,
 			Comment: *aiComment,
 			Task:    task,
+		})
+	}
+	for _, att := range linkedAttachments {
+		s.hub.BroadcastClients(protocol.EventAttachmentCreated, protocol.AttachmentCreatedPayload{
+			TaskID:     task.ID,
+			Attachment: att,
 		})
 	}
 	if task.Status != prevStatus && s.push != nil {

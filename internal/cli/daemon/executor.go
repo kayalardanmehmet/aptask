@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -197,6 +200,8 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 		comment := buildNeedsInputComment(question, summary)
 		ec.Log("system", "AI agent requested input; transitioning task to needs_input.")
 
+		uploadedIDs := e.uploadOutcomeAttachments(ec, res.Outcome.Attachments)
+
 		if e.Client != nil {
 			upCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
@@ -207,6 +212,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 				ResultSummary:   &summary,
 				PendingQuestion: &question,
 				AIComment:       &comment,
+				AttachmentIDs:   uploadedIDs,
 				ExitCode:        &res.ExitCode,
 				RunStatus:       "needs_input",
 			}
@@ -250,6 +256,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 		summary = "Completed task changes."
 	}
 	comment := buildInReviewComment(summary, deliv)
+	uploadedIDs := e.uploadOutcomeAttachments(ec, res.Outcome.Attachments)
 
 	if e.Client != nil {
 		upCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -262,6 +269,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 			ResultSummary:   &summary,
 			PendingQuestion: &emptyQuestion,
 			AIComment:       &comment,
+			AttachmentIDs:   uploadedIDs,
 			ExitCode:        &res.ExitCode,
 			RunStatus:       "completed",
 		}
@@ -329,4 +337,131 @@ func buildInReviewComment(summary string, deliv worktree.DeliverResult) string {
 		sb.WriteString(strings.Join(meta, " • "))
 	}
 	return sb.String()
+}
+
+const maxAIOutputAttachments = 10
+
+// uploadOutcomeAttachments collects files referenced in aptask-result.attachments (plus any files
+// placed under <worktree>/.aptask/outputs/), validates they remain strictly inside the worktree,
+// uploads them to the server, and returns their attachment IDs to link to the AI comment.
+// Upload failures log a warning without failing the task to preserve backwards compatibility.
+func (e *RunnerExecutor) uploadOutcomeAttachments(ec ExecutionContext, declaredPaths []string) []string {
+	if e.Client == nil || strings.TrimSpace(ec.WorktreePath) == "" {
+		return nil
+	}
+
+	wtAbs, err := filepath.Abs(ec.WorktreePath)
+	if err != nil {
+		return nil
+	}
+	if resolved, err := filepath.EvalSymlinks(wtAbs); err == nil {
+		wtAbs = resolved
+	}
+
+	outputsDir := filepath.Join(wtAbs, ".aptask", "outputs")
+	inputAttDir := filepath.Join(wtAbs, ".aptask", "attachments")
+
+	type candidate struct {
+		absPath    string
+		fromOutput bool
+	}
+	seen := make(map[string]struct{})
+	var valid []candidate
+
+	tryAdd := func(rawPath string, fromOutput bool) {
+		if len(valid) >= maxAIOutputAttachments {
+			return
+		}
+		p := strings.TrimSpace(rawPath)
+		if p == "" {
+			return
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(wtAbs, filepath.FromSlash(p))
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = resolved
+		}
+
+		// Strictly enforce worktree sandbox (no path traversal outside worktree).
+		rel, err := filepath.Rel(wtAbs, abs)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			ec.Log("stderr", fmt.Sprintf("warning: ignoring AI attachment outside worktree: %s", rawPath))
+			return
+		}
+
+		// Never re-upload user input attachments synced into .aptask/attachments/.
+		if inRel, err := filepath.Rel(inputAttDir, abs); err == nil && inRel != ".." && !strings.HasPrefix(inRel, ".."+string(os.PathSeparator)) {
+			return
+		}
+
+		if _, dup := seen[abs]; dup {
+			return
+		}
+		info, err := os.Stat(abs)
+		if err != nil || info.IsDir() || info.Size() == 0 {
+			if !fromOutput {
+				ec.Log("stderr", fmt.Sprintf("warning: AI attachment not found or empty: %s", rawPath))
+			}
+			return
+		}
+		seen[abs] = struct{}{}
+		valid = append(valid, candidate{absPath: abs, fromOutput: fromOutput})
+	}
+
+	for _, p := range declaredPaths {
+		tryAdd(p, false)
+	}
+
+	if entries, err := os.ReadDir(outputsDir); err == nil && len(entries) > 0 {
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			names = append(names, entry.Name())
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			tryAdd(filepath.Join(outputsDir, name), true)
+		}
+	}
+
+	if len(valid) == 0 {
+		return nil
+	}
+
+	var uploadedIDs []string
+	var uploadedOutputFiles []string
+	for _, c := range valid {
+		upCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		atts, upErr := e.Client.UploadTaskAttachments(upCtx, ec.Task.ID, []string{c.absPath})
+		cancel()
+		if upErr != nil {
+			ec.Log("stderr", fmt.Sprintf("warning: failed to upload AI attachment %s: %v", filepath.Base(c.absPath), upErr))
+			continue
+		}
+		for _, a := range atts {
+			if a.ID != "" {
+				uploadedIDs = append(uploadedIDs, a.ID)
+			}
+		}
+		if c.fromOutput {
+			uploadedOutputFiles = append(uploadedOutputFiles, c.absPath)
+		}
+	}
+
+	// Clean up consumed .aptask/outputs/ files so subsequent resume turns do not re-upload them.
+	for _, p := range uploadedOutputFiles {
+		_ = os.Remove(p)
+	}
+
+	if len(uploadedIDs) > 0 {
+		ec.Log("system", fmt.Sprintf("Uploaded %d AI output attachment(s) to task.", len(uploadedIDs)))
+	}
+	return uploadedIDs
 }
