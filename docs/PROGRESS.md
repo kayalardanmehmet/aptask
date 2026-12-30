@@ -1,8 +1,8 @@
 # Development Progress — aptask
 
 ## Current Status
-- **Active Phase:** All 6 Roadmap Phases Completed — Production Ready (`v0.1.0`)
-- **Last Updated:** 2026-12-30
+- **Active Phase:** Phase 7 — Agent-Agnostic Model Tiers & Run Observability (Ready to Plan)
+- **Last Updated:** 2026-12-31
 
 ## Phase Summary
 | Phase | Title | Status |
@@ -14,6 +14,7 @@
 | Phase 4 | Web & Mobile PWA Interface (Multi-Language) | ✅ Completed |
 | Phase 5 | Attachments (`local` + `S3/R2`) & Web Push Notifications | ✅ Completed |
 | Phase 6 | Production Docker Packaging, Releases & E2E Verification | ✅ Completed |
+| Phase 7 | Agent-Agnostic Model Tiers & Run Observability | 🔜 Next |
 
 ---
 
@@ -68,7 +69,15 @@
 
 ---
 
+## Next Up (Phase 7)
+1. Task-level `model_tier` (`default`, `fast`, `balanced`, `deep`) with admin-configurable workspace default tier
+2. Per-runner (`agy` & `claude`) tier-to-model mapping with local config overrides and backwards compatibility
+3. Persist and display the resolved model per run in `task_runs` + Turkish/Latin branch slug transliteration
+
+---
+
 ## Session Changelog
+- **2026-12-30 (Post-v0.1.0 Production Polish, v0.1.1–v0.1.4):** Fixed `aptask init` interactive prompt timeout (`v0.1.1`); added self-updating `aptask update` / `upgrade` with build-time `ReleaseRepo` injection (`v0.1.2`); hardened worktree cleanup on task deletion, setup failure, branch collision, and FVM detection (`v0.1.3`); fixed iOS standalone PWA safe-area insets, long path wrapping, and added one-time standalone PWA push opt-in prompt; implemented bidirectional AI worker attachment uploads (`POST /api/worker/tasks/{id}/attachments`, `aptask-result.attachments`, `.aptask/outputs/` auto-discovery) (`v0.1.4`).
 - **2026-12-30 (Phase 6):** Hardened `aptask-server` for production (injectable version `ldflags`, `-healthcheck`, `503` degraded health, JSON `/api/*` 404, SPA cache headers), finalized multi-arch `Dockerfile` + `docker-compose.yml` (`default`/`backup`/`restore` Litestream profiles), added GoReleaser + GitHub Releases + GHCR multi-arch release workflow + `scripts/install.sh` + `docs/DEPLOYMENT.md`, and verified live end-to-end via Docker and real git repositories with `agy` (fixing live `agy 1.6.4` `-p=<prompt>` flag order & `event`/`step_update`/`result` stream-json parsing) and `claude`.
 - **2026-12-30 (Phase 5):** Implemented pluggable `local` + pure-Go SigV4 `s3` (Cloudflare R2/S3/MinIO) attachment storage, secure attachment REST APIs with cascading storage cleanup, VAPID Web Push key persistence & async notification dispatcher (`needs_input`/`in_review`/`failed`), CLI `.aptask/attachments/` worktree sync & prompt injection, and PWA clipboard paste / gallery / camera / Lightbox / Web Push controls across all 4 locales (`en`/`tr`/`de`/`es`), verified with `go vet`, `go test -race`, `npm run build`, and Linux cross-compilation.
 - **2026-12-30 (Phase 4):** Built the complete multi-language (`en`/`tr`/`de`/`es`) React + TypeScript + Tailwind v4 PWA with Light/Dark Calm Stone & Petrol OKLCH theming, live WebSocket synchronization, Kanban & Mobile List boards, Task Detail drawer with streaming logs and Resume/Stop flows, Workers/Settings/Team management, and verified visually across Desktop & Mobile with Impeccable (`0 anti-patterns`, `0 contrast advisories`).

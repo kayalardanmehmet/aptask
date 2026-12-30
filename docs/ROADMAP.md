@@ -61,3 +61,12 @@ Development is structured into 6 incremental, end-to-end verifiable phases.
 - [x] Production multi-stage `Dockerfile` and `docker-compose.yml` (`default` zero-config + `backup`/`restore` Litestream profiles)
 - [x] Cross-platform CLI & container release automation (GoReleaser, GitHub Releases for macOS & Linux, multi-arch GHCR Docker images, `scripts/install.sh`)
 - [x] End-to-end verification across containerized `aptask-server` and real git repositories with `agy` and `claude`
+
+---
+
+## Phase 7: Agent-Agnostic Model Tiers (`Default` / `Fast` / `Balanced` / `Deep`) & Run Observability
+- [ ] Task-level `model_tier` (`default`, `fast`, `balanced`, `deep`) stored in SQLite and selectable in task creation & detail UI (100% backwards-compatible with existing workers)
+- [ ] Admin-configurable workspace default model tier (`fast` / `balanced` / `deep`) persisted in `server_settings` and manageable from the Web/Mobile UI
+- [ ] Per-runner (`agy` & `claude`) smart default tier-to-model mappings on the CLI worker with optional overrides in `.aptask.json` / `~/.config/aptask/config.json`
+- [ ] Record the actual resolved model used for each run in `task_runs` and display it in the Task Detail / Runs UI
+- [ ] Polish: Latin/Turkish transliteration for clean git branch slugs (e.g. `ç→c`, `ğ→g`, `ı→i`, `ö→o`, `ş→s`, `ü→u`)
