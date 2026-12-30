@@ -191,3 +191,68 @@ func TestCopyFilesRejectsPathTraversal(t *testing.T) {
 		t.Fatalf("expected path traversal error, got: %v", err)
 	}
 }
+
+func TestSetupCommandFailureCleansIncompleteWorktree(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initTempGitRepo(t)
+	wtBase := t.TempDir()
+	mgr := NewManager(wtBase)
+
+	res, err := mgr.EnsureWorktree(ctx, EnsureOptions{
+		RepoPath:      repoDir,
+		ComponentSlug: "mobile",
+		TaskID:        "tsk_failsetup1",
+		TaskSeq:       1,
+		TaskTitle:     "Fix wallet UI",
+		BaseBranch:    "main",
+		SetupCommand:  "exit 1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "setup command failed") {
+		t.Fatalf("expected setup command failure, got err=%v", err)
+	}
+	if _, statErr := os.Stat(res.WorktreePath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected incomplete worktree %s to be cleaned up after setup failure", res.WorktreePath)
+	}
+	if gitRefExists(ctx, repoDir, "refs/heads/"+res.BranchName) {
+		t.Fatalf("expected orphan branch %s to be removed after setup failure", res.BranchName)
+	}
+}
+
+func TestBranchCollisionAutoSuffixesNewWorktree(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initTempGitRepo(t)
+	wtBase := t.TempDir()
+	mgr := NewManager(wtBase)
+
+	// First task checks out aptask/task-1-fix-wallet-ui.
+	first, err := mgr.EnsureWorktree(ctx, EnsureOptions{
+		RepoPath:      repoDir,
+		ComponentSlug: "mobile",
+		TaskID:        "tsk_aaa111222",
+		TaskSeq:       1,
+		TaskTitle:     "Fix wallet UI",
+		BaseBranch:    "main",
+	})
+	if err != nil {
+		t.Fatalf("first EnsureWorktree failed: %v", err)
+	}
+
+	// Second distinct task with the same seq/title must auto-suffix instead of failing with git exit 128.
+	second, err := mgr.EnsureWorktree(ctx, EnsureOptions{
+		RepoPath:      repoDir,
+		ComponentSlug: "mobile",
+		TaskID:        "tsk_bbb333444",
+		TaskSeq:       1,
+		TaskTitle:     "Fix wallet UI",
+		BaseBranch:    "main",
+	})
+	if err != nil {
+		t.Fatalf("second EnsureWorktree failed on branch collision: %v", err)
+	}
+	if second.BranchName == first.BranchName {
+		t.Fatalf("expected distinct suffixed branch name, both got %q", second.BranchName)
+	}
+	if !strings.HasSuffix(second.BranchName, "-bbb333") {
+		t.Fatalf("expected branch suffix -bbb333, got %q", second.BranchName)
+	}
+}

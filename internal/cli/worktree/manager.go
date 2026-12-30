@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 const excludeEntry = ".aptask/"
@@ -153,6 +154,17 @@ func (m *Manager) EnsureWorktree(ctx context.Context, opts EnsureOptions) (Ensur
 	// Prune any stale worktree metadata before adding.
 	_, _ = gitOutput(ctx, opts.RepoPath, "worktree", "prune")
 
+	// Avoid git worktree branch-in-use errors if another active worktree already holds this branch.
+	if strings.TrimSpace(opts.ExistingBranch) == "" && isBranchCheckedOutElsewhere(ctx, opts.RepoPath, branchName, wtPath) {
+		suffix := shortTaskSuffix(opts.TaskID)
+		candidate := branchName + "-" + suffix
+		if isBranchCheckedOutElsewhere(ctx, opts.RepoPath, candidate, wtPath) {
+			candidate = fmt.Sprintf("%s-%s-%d", branchName, suffix, time.Now().Unix()%10000)
+		}
+		logLine(opts.LogFn, "system", fmt.Sprintf("Branch %s is already checked out by another worktree; using %s instead", branchName, candidate))
+		branchName = candidate
+	}
+
 	var addArgs []string
 	switch {
 	case gitRefExists(ctx, opts.RepoPath, "refs/heads/"+branchName):
@@ -192,6 +204,15 @@ func (m *Manager) EnsureWorktree(ctx context.Context, opts EnsureOptions) (Ensur
 	if cmdStr := strings.TrimSpace(opts.SetupCommand); cmdStr != "" {
 		logLine(opts.LogFn, "system", fmt.Sprintf("Running setup command: %s", cmdStr))
 		if err := runSetupCommand(ctx, wtPath, cmdStr, opts.LogFn); err != nil {
+			// Clean up the incomplete freshly-created worktree so retries re-run setup cleanly
+			// and do not leave orphan branches locking the repo.
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			if cleanErr := m.RemoveWorktreePath(cleanCtx, opts.RepoPath, wtPath, branchName); cleanErr != nil {
+				logLine(opts.LogFn, "system", fmt.Sprintf("warning: failed to clean up incomplete worktree after setup error: %v", cleanErr))
+			} else {
+				logLine(opts.LogFn, "system", "Cleaned up incomplete worktree after setup failure")
+			}
+			cleanCancel()
 			return EnsureResult{
 				WorktreePath: wtPath,
 				BranchName:   branchName,
@@ -321,6 +342,50 @@ func isValidGitWorktree(ctx context.Context, dir string) bool {
 func hasOriginRemote(ctx context.Context, repoPath string) bool {
 	_, err := gitOutput(ctx, repoPath, "remote", "get-url", "origin")
 	return err == nil
+}
+
+func isBranchCheckedOutElsewhere(ctx context.Context, repoPath, branchName, targetWtPath string) bool {
+	out, err := gitOutput(ctx, repoPath, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false
+	}
+	wantRef := "refs/heads/" + strings.TrimSpace(branchName)
+	cleanTarget := filepath.Clean(targetWtPath)
+	if resolved, err := filepath.EvalSymlinks(cleanTarget); err == nil {
+		cleanTarget = resolved
+	}
+
+	var curPath string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			curPath = filepath.Clean(strings.TrimSpace(strings.TrimPrefix(line, "worktree ")))
+			if resolved, err := filepath.EvalSymlinks(curPath); err == nil {
+				curPath = resolved
+			}
+		case strings.HasPrefix(line, "branch "):
+			ref := strings.TrimSpace(strings.TrimPrefix(line, "branch "))
+			if ref == wantRef && curPath != "" && curPath != cleanTarget {
+				return true
+			}
+		case line == "":
+			curPath = ""
+		}
+	}
+	return false
+}
+
+func shortTaskSuffix(taskID string) string {
+	s := strings.TrimPrefix(strings.TrimSpace(taskID), "tsk_")
+	s = nonBranchAlnumRe.ReplaceAllString(strings.ToLower(s), "")
+	if len(s) > 6 {
+		s = s[:6]
+	}
+	if s == "" {
+		return "retry"
+	}
+	return s
 }
 
 func gitRefExists(ctx context.Context, repoPath, ref string) bool {

@@ -184,6 +184,7 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
+	prev, _ := s.store.GetTask(r.Context(), taskID)
 	keys, _ := s.store.ListAttachmentKeysByTask(r.Context(), taskID)
 	if err := s.store.DeleteTask(r.Context(), taskID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -194,6 +195,22 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.deleteStorageKeysAsync(keys)
+
+	if prev.ID != "" && prev.ClaimedByWorkerID != nil {
+		if prev.Status == protocol.TaskStatusInProgress {
+			s.hub.SendToWorker(*prev.ClaimedByWorkerID, protocol.EventTaskCancel, protocol.TaskCancelPayload{
+				TaskID: prev.ID,
+				Reason: "task deleted",
+			})
+		}
+		s.hub.SendToWorker(*prev.ClaimedByWorkerID, protocol.EventWorktreeCleanup, protocol.WorktreeCleanupPayload{
+			TaskID:      prev.ID,
+			ComponentID: prev.ComponentID,
+			BranchName:  prev.BranchName,
+			Status:      protocol.TaskStatusCancelled,
+		})
+	}
+
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

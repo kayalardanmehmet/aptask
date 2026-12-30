@@ -850,6 +850,15 @@ func detectEnvFiles(repoRoot string) []string {
 }
 
 func detectSetupCommand(repoRoot string) string {
+	// Detect Flutter Version Management (FVM) before falling back to global flutter.
+	if _, err := os.Stat(filepath.Join(repoRoot, "pubspec.yaml")); err == nil {
+		for _, fvmMarker := range []string{".fvmrc", filepath.Join(".fvm", "fvm_config.json"), ".fvm"} {
+			if _, err := os.Stat(filepath.Join(repoRoot, fvmMarker)); err == nil {
+				return "fvm flutter pub get"
+			}
+		}
+	}
+
 	checks := []struct {
 		file string
 		cmd  string
