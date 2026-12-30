@@ -122,18 +122,18 @@ func RunInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	repoRoot, err := worktree.DetectRepoRoot(ctx, cwd)
+	initCtx, initCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	repoRoot, err := worktree.DetectRepoRoot(initCtx, cwd)
 	if err != nil {
+		initCancel()
 		return err
 	}
-	originURL := worktree.DetectOriginURL(ctx, repoRoot)
-	detectedBranch := worktree.DetectDefaultBranch(ctx, repoRoot)
+	originURL := worktree.DetectOriginURL(initCtx, repoRoot)
+	detectedBranch := worktree.DetectDefaultBranch(initCtx, repoRoot)
 
 	api := client.New(cfg.ServerURL, cfg.WorkerToken)
-	whoami, err := api.WhoAmI(ctx)
+	whoami, err := api.WhoAmI(initCtx)
+	initCancel()
 	if err != nil {
 		return fmt.Errorf("failed to contact server %s: %w", cfg.ServerURL, err)
 	}
@@ -285,7 +285,9 @@ func RunInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 
 	hostname, _ := os.Hostname()
-	if _, err := api.UpsertBinding(ctx, client.UpsertBindingRequest{
+	bindCtx, bindCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer bindCancel()
+	if _, err := api.UpsertBinding(bindCtx, client.UpsertBindingRequest{
 		ComponentID: chosen.component.ID,
 		RunnerType:  runnerType,
 		LocalPath:   repoRoot,
@@ -553,7 +555,7 @@ func RunAttach(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			if baseBranch == "" {
 				baseBranch = comp.DefaultBranch
 			}
-			ensured, err := wtMgr.EnsureWorktree(ctx, worktree.EnsureOptions{
+			ensured, err := wtMgr.EnsureWorktree(context.Background(), worktree.EnsureOptions{
 				RepoPath:       binding.LocalPath,
 				ComponentSlug:  slug,
 				TaskID:         task.ID,
