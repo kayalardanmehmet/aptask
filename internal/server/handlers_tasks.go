@@ -1,0 +1,219 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+
+	"aptask/internal/protocol"
+	"aptask/internal/server/store"
+)
+
+func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	tasks, err := s.store.ListTasks(r.Context(), store.TaskFilter{
+		ProjectID:        strings.TrimSpace(q.Get("project_id")),
+		ComponentID:      strings.TrimSpace(q.Get("component_id")),
+		Status:           strings.TrimSpace(q.Get("status")),
+		AssignedWorkerID: strings.TrimSpace(q.Get("assigned_worker_id")),
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list tasks")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+}
+
+func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProjectID        string                `json:"project_id"`
+		ComponentID      string                `json:"component_id"`
+		Title            string                `json:"title"`
+		Description      string                `json:"description"`
+		Status           protocol.TaskStatus   `json:"status"`
+		Priority         protocol.TaskPriority `json:"priority"`
+		AssignedWorkerID *string               `json:"assigned_worker_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if strings.TrimSpace(req.ProjectID) == "" || strings.TrimSpace(req.ComponentID) == "" || strings.TrimSpace(req.Title) == "" {
+		writeError(w, http.StatusBadRequest, "project_id, component_id, and title are required")
+		return
+	}
+	if req.Status == "" {
+		req.Status = protocol.TaskStatusBacklog
+	}
+	if req.Status != protocol.TaskStatusBacklog && req.Status != protocol.TaskStatusReady {
+		writeError(w, http.StatusBadRequest, "initial task status must be 'backlog' or 'ready'")
+		return
+	}
+	if req.Priority == "" {
+		req.Priority = protocol.PriorityNormal
+	}
+	if !req.Priority.IsValid() {
+		writeError(w, http.StatusBadRequest, "invalid priority")
+		return
+	}
+
+	if req.AssignedWorkerID != nil && strings.TrimSpace(*req.AssignedWorkerID) == "" {
+		req.AssignedWorkerID = nil
+	}
+
+	user := currentUser(r)
+	task, err := s.store.CreateTask(r.Context(), store.CreateTaskInput{
+		ProjectID:        req.ProjectID,
+		ComponentID:      req.ComponentID,
+		Title:            req.Title,
+		Description:      req.Description,
+		Status:           req.Status,
+		Priority:         req.Priority,
+		CreatedBy:        user.ID,
+		AssignedWorkerID: req.AssignedWorkerID,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "project, component, or worker not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to create task")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"task": task})
+}
+
+func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
+	detail, err := s.store.GetTaskDetail(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to load task")
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title            *string                `json:"title"`
+		Description      *string                `json:"description"`
+		ComponentID      *string                `json:"component_id"`
+		Status           *protocol.TaskStatus   `json:"status"`
+		Priority         *protocol.TaskPriority `json:"priority"`
+		AssignedWorkerID *string                `json:"assigned_worker_id"`
+		ClearAssignee    bool                   `json:"clear_assignee"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.Title != nil && strings.TrimSpace(*req.Title) == "" {
+		writeError(w, http.StatusBadRequest, "title cannot be empty")
+		return
+	}
+	if req.Status != nil && !req.Status.IsValid() {
+		writeError(w, http.StatusBadRequest, "invalid task status")
+		return
+	}
+	if req.Priority != nil && !req.Priority.IsValid() {
+		writeError(w, http.StatusBadRequest, "invalid task priority")
+		return
+	}
+	if req.AssignedWorkerID != nil && strings.TrimSpace(*req.AssignedWorkerID) == "" {
+		req.AssignedWorkerID = nil
+		req.ClearAssignee = true
+	}
+
+	task, err := s.store.UpdateTask(r.Context(), r.PathValue("id"), store.UpdateTaskInput{
+		Title:            req.Title,
+		Description:      req.Description,
+		ComponentID:      req.ComponentID,
+		Status:           req.Status,
+		Priority:         req.Priority,
+		AssignedWorkerID: req.AssignedWorkerID,
+		ClearAssignee:    req.ClearAssignee,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task or referenced resource not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to update task")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task": task})
+}
+
+func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.DeleteTask(r.Context(), r.PathValue("id")); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to delete task")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// Comments
+
+func (s *Server) handleListTaskComments(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if _, err := s.store.GetTask(r.Context(), taskID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to load task")
+		return
+	}
+	comments, err := s.store.ListTaskComments(r.Context(), taskID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list comments")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"comments": comments})
+}
+
+func (s *Server) handleCreateTaskComment(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Body           string `json:"body"`
+		TriggersResume bool   `json:"triggers_resume"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if strings.TrimSpace(req.Body) == "" {
+		writeError(w, http.StatusBadRequest, "comment body is required")
+		return
+	}
+
+	user := currentUser(r)
+	authorID := user.ID
+	comment, task, err := s.store.CreateTaskComment(
+		r.Context(),
+		r.PathValue("id"),
+		protocol.CommentAuthorUser,
+		&authorID,
+		req.Body,
+		req.TriggersResume,
+	)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to create comment")
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"comment": comment,
+		"task":    task,
+	})
+}

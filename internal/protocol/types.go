@@ -8,6 +8,17 @@ import (
 // Version is the protocol and build version shared across server and CLI.
 const Version = "0.1.0"
 
+type UserRole string
+
+const (
+	RoleAdmin  UserRole = "admin"
+	RoleMember UserRole = "member"
+)
+
+func (r UserRole) IsValid() bool {
+	return r == RoleAdmin || r == RoleMember
+}
+
 type TaskStatus string
 
 const (
@@ -21,6 +32,17 @@ const (
 	TaskStatusCancelled  TaskStatus = "cancelled"
 )
 
+func (s TaskStatus) IsValid() bool {
+	switch s {
+	case TaskStatusBacklog, TaskStatusReady, TaskStatusInProgress,
+		TaskStatusNeedsInput, TaskStatusInReview, TaskStatusDone,
+		TaskStatusFailed, TaskStatusCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
 type TaskPriority string
 
 const (
@@ -30,12 +52,25 @@ const (
 	PriorityUrgent TaskPriority = "urgent"
 )
 
+func (p TaskPriority) IsValid() bool {
+	switch p {
+	case PriorityLow, PriorityNormal, PriorityHigh, PriorityUrgent:
+		return true
+	default:
+		return false
+	}
+}
+
 type RunnerType string
 
 const (
 	RunnerAntigravity RunnerType = "agy"
 	RunnerClaude      RunnerType = "claude"
 )
+
+func (r RunnerType) IsValid() bool {
+	return r == RunnerAntigravity || r == RunnerClaude
+}
 
 type WorkerStatus string
 
@@ -45,18 +80,26 @@ const (
 	WorkerOffline WorkerStatus = "offline"
 )
 
+type CommentAuthorType string
+
+const (
+	CommentAuthorUser   CommentAuthorType = "user"
+	CommentAuthorAI     CommentAuthorType = "ai"
+	CommentAuthorSystem CommentAuthorType = "system"
+)
+
 // WebSocket event types shared between Server, Worker CLI, and Web PWA.
 const (
-	EventWorkerHello       = "worker.hello"
-	EventWorkerHeartbeat   = "worker.heartbeat"
-	EventWorkerStatus      = "worker.status_changed"
-	EventTaskAvailable     = "task.available"
-	EventTaskCancel        = "task.cancel"
-	EventTaskUpdated       = "task.updated"
-	EventTaskLogBatch      = "task.log_batch"
-	EventTaskLogAppended   = "task.log_appended"
-	EventWorktreeCleanup   = "worktree.cleanup"
-	EventCommentCreated    = "comment.created"
+	EventWorkerHello     = "worker.hello"
+	EventWorkerHeartbeat = "worker.heartbeat"
+	EventWorkerStatus    = "worker.status_changed"
+	EventTaskAvailable   = "task.available"
+	EventTaskCancel      = "task.cancel"
+	EventTaskUpdated     = "task.updated"
+	EventTaskLogBatch    = "task.log_batch"
+	EventTaskLogAppended = "task.log_appended"
+	EventWorktreeCleanup = "worktree.cleanup"
+	EventCommentCreated  = "comment.created"
 )
 
 // WSEnvelope is the standard frame sent over both worker and web client WebSockets.
@@ -77,4 +120,128 @@ type RepoBindingConfig struct {
 	SetupCommand   string     `json:"setup_command,omitempty"`
 	AutoPR         bool       `json:"auto_pr"`
 	TimeoutMinutes int        `json:"timeout_minutes"`
+}
+
+// Domain Models
+
+type User struct {
+	ID        string    `json:"id"`
+	Email     string    `json:"email"`
+	Name      string    `json:"name"`
+	Role      UserRole  `json:"role"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type WorkerBinding struct {
+	ID          string     `json:"id"`
+	WorkerID    string     `json:"worker_id"`
+	ComponentID string     `json:"component_id"`
+	RunnerType  RunnerType `json:"runner_type"`
+	LocalPath   string     `json:"local_path"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+type Worker struct {
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Hostname       string          `json:"hostname"`
+	OwnerUserID    string          `json:"owner_user_id"`
+	Status         WorkerStatus    `json:"status"`
+	MaxConcurrency int             `json:"max_concurrency"`
+	LastSeenAt     *time.Time      `json:"last_seen_at,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+	Bindings       []WorkerBinding `json:"bindings"`
+}
+
+type Component struct {
+	ID            string    `json:"id"`
+	ProjectID     string    `json:"project_id"`
+	Name          string    `json:"name"`
+	Slug          string    `json:"slug"`
+	RepoURL       string    `json:"repo_url"`
+	DefaultBranch string    `json:"default_branch"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type Project struct {
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Slug        string      `json:"slug"`
+	Description string      `json:"description"`
+	CreatedAt   time.Time   `json:"created_at"`
+	Components  []Component `json:"components"`
+}
+
+type Task struct {
+	ID                string       `json:"id"`
+	SeqNum            int          `json:"seq_num"`
+	ProjectID         string       `json:"project_id"`
+	ComponentID       string       `json:"component_id"`
+	Title             string       `json:"title"`
+	Description       string       `json:"description"`
+	Status            TaskStatus   `json:"status"`
+	Priority          TaskPriority `json:"priority"`
+	CreatedBy         string       `json:"created_by"`
+	AssignedWorkerID  *string      `json:"assigned_worker_id,omitempty"`
+	ClaimedByWorkerID *string      `json:"claimed_by_worker_id,omitempty"`
+	BranchName        string       `json:"branch_name,omitempty"`
+	PRURL             string       `json:"pr_url,omitempty"`
+	AISessionID       string       `json:"ai_session_id,omitempty"`
+	RunnerType        string       `json:"runner_type,omitempty"`
+	ResultSummary     string       `json:"result_summary,omitempty"`
+	PendingQuestion   string       `json:"pending_question,omitempty"`
+	CreatedAt         time.Time    `json:"created_at"`
+	UpdatedAt         time.Time    `json:"updated_at"`
+	StartedAt         *time.Time   `json:"started_at,omitempty"`
+	CompletedAt       *time.Time   `json:"completed_at,omitempty"`
+}
+
+type TaskComment struct {
+	ID             string            `json:"id"`
+	TaskID         string            `json:"task_id"`
+	AuthorType     CommentAuthorType `json:"author_type"`
+	AuthorID       *string           `json:"author_id,omitempty"`
+	AuthorName     string            `json:"author_name,omitempty"`
+	Body           string            `json:"body"`
+	TriggersResume bool              `json:"triggers_resume"`
+	CreatedAt      time.Time         `json:"created_at"`
+}
+
+type TaskAttachment struct {
+	ID         string    `json:"id"`
+	TaskID     string    `json:"task_id"`
+	CommentID  *string   `json:"comment_id,omitempty"`
+	FileName   string    `json:"file_name"`
+	MimeType   string    `json:"mime_type"`
+	SizeBytes  int64     `json:"size_bytes"`
+	StorageKey string    `json:"storage_key"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type TaskRun struct {
+	ID          string     `json:"id"`
+	TaskID      string     `json:"task_id"`
+	WorkerID    string     `json:"worker_id"`
+	RunnerType  RunnerType `json:"runner_type"`
+	AISessionID string     `json:"ai_session_id,omitempty"`
+	Status      string     `json:"status"`
+	ExitCode    *int       `json:"exit_code,omitempty"`
+	StartedAt   time.Time  `json:"started_at"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+}
+
+type TaskLog struct {
+	ID        int64     `json:"id"`
+	RunID     string    `json:"run_id"`
+	TaskID    string    `json:"task_id"`
+	Stream    string    `json:"stream"`
+	Content   string    `json:"content"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type TaskDetail struct {
+	Task        Task             `json:"task"`
+	Comments    []TaskComment    `json:"comments"`
+	Attachments []TaskAttachment `json:"attachments"`
+	Runs        []TaskRun        `json:"runs"`
 }

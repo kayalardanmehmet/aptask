@@ -12,12 +12,12 @@ Development is structured into 6 incremental, end-to-end verifiable phases.
 
 ---
 
-## Phase 1: Core Go Server, SQLite Schema & Authentication
-- [ ] Pure-Go SQLite (`modernc.org/sqlite`) connection in WAL mode with embedded SQL migrations
-- [ ] Initial administrator bootstrap via environment variables (`APTASK_ADMIN_EMAIL`, `APTASK_ADMIN_PASSWORD`)
-- [ ] Session authentication (long-lived HTTP-only cookie / bearer token) & team member management endpoints
-- [ ] Worker registration / token minting & CLI authentication verification endpoint
-- [ ] REST CRUD endpoints for `Projects`, `Components`, `Tasks`, and `Task Comments`
+## Phase 1: Core Go Server, SQLite Schema & Authentication ✅
+- [x] Pure-Go SQLite (`modernc.org/sqlite`) connection in WAL mode with embedded SQL migrations
+- [x] Initial administrator bootstrap via environment variables (`APTASK_ADMIN_EMAIL`, `APTASK_ADMIN_PASSWORD`)
+- [x] Session authentication (long-lived HTTP-only cookie / bearer token) & team member management endpoints
+- [x] Worker registration / token minting & CLI authentication verification endpoint
+- [x] REST CRUD endpoints for `Projects`, `Components`, `Tasks`, and `Task Comments`
 
 ---
 
