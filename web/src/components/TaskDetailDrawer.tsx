@@ -1,0 +1,1186 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowDown,
+  Bot,
+  CheckCircle2,
+  ExternalLink,
+  GitBranch,
+  HelpCircle,
+  MessageSquare,
+  Play,
+  RotateCcw,
+  Send,
+  Square,
+  Terminal,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
+import * as api from '../lib/api';
+import { formatDateTime, formatRelativeTime, formatTimeShort, useI18n } from '../i18n';
+import { useAppStore } from '../store/AppStore';
+import type { Project, TaskPriority, TaskStatus } from '../types/api';
+import { ComponentTag, RunnerBadge, StatusBadge } from './ui/Badges';
+import { ConfirmInline } from './ui/ConfirmInline';
+import { CopyButton } from './ui/CopyButton';
+import { Markdown } from './ui/Markdown';
+
+interface TaskDetailDrawerProps {
+  project: Project | null;
+  onClose: () => void;
+}
+
+type DetailTab = 'overview' | 'logs' | 'runs';
+type LogStreamFilter = 'all' | 'step' | 'stdout' | 'stderr';
+
+const ALL_STATUSES: TaskStatus[] = [
+  'backlog',
+  'ready',
+  'in_progress',
+  'needs_input',
+  'in_review',
+  'done',
+  'failed',
+  'cancelled',
+];
+
+const ALL_PRIORITIES: TaskPriority[] = ['low', 'normal', 'high', 'urgent'];
+
+export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
+  const { locale, t } = useI18n();
+  const {
+    openTaskId,
+    openTaskDetail,
+    openTaskLoading,
+    openTaskLogs,
+    openTaskLogsLoading,
+    workers,
+    upsertTaskLocal,
+    removeTaskLocal,
+    refreshOpenTask,
+    pushToast,
+  } = useAppStore();
+
+  const [activeTab, setActiveTab] = useState<DetailTab>('overview');
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [editingDesc, setEditingDesc] = useState(false);
+  const [descDraft, setDescDraft] = useState('');
+  const [savingMeta, setSavingMeta] = useState(false);
+  const [stopping, setStopping] = useState(false);
+
+  const [commentBody, setCommentBody] = useState('');
+  const [postingComment, setPostingComment] = useState(false);
+  const commentBoxRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const [logFilter, setLogFilter] = useState<LogStreamFilter>('all');
+  const [stickToBottom, setStickToBottom] = useState(true);
+  const logsEndRef = useRef<HTMLDivElement | null>(null);
+  const logsScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const task = openTaskDetail?.task ?? null;
+  const comments = openTaskDetail?.comments ?? [];
+  const runs = openTaskDetail?.runs ?? [];
+
+  // Reset local editor states when switching tasks.
+  useEffect(() => {
+    setEditingTitle(false);
+    setEditingDesc(false);
+    setCommentBody('');
+    setLogFilter('all');
+    setStickToBottom(true);
+    setActiveTab('overview');
+  }, [openTaskId]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !editingTitle && !editingDesc) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose, editingTitle, editingDesc]);
+
+  // Smart auto-scroll for live logs (scroll internal terminal container only).
+  useEffect(() => {
+    if (activeTab === 'logs' && stickToBottom && logsScrollRef.current) {
+      logsScrollRef.current.scrollTop = logsScrollRef.current.scrollHeight;
+    }
+  }, [openTaskLogs.length, activeTab, stickToBottom]);
+
+  const workerMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const w of workers) m.set(w.id, w.name);
+    return m;
+  }, [workers]);
+
+  const filteredLogs = useMemo(() => {
+    if (logFilter === 'all') return openTaskLogs;
+    if (logFilter === 'stderr') return openTaskLogs.filter((l) => l.stream === 'stderr');
+    if (logFilter === 'step') return openTaskLogs.filter((l) => l.stream === 'step' || l.stream === 'system');
+    return openTaskLogs.filter((l) => l.stream === 'stdout');
+  }, [openTaskLogs, logFilter]);
+
+  if (!openTaskId) return null;
+
+  const canResumeViaComment =
+    task !== null &&
+    (task.status === 'needs_input' || task.status === 'in_review' || task.status === 'failed');
+
+  const patchTask = async (patch: Parameters<typeof api.updateTask>[1]) => {
+    if (!task) return;
+    setSavingMeta(true);
+    try {
+      const updated = await api.updateTask(task.id, patch);
+      upsertTaskLocal(updated);
+      pushToast(t('taskUpdatedToast', { seq: updated.seq_num }), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : t('unknownError'), 'error');
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
+  const handleStopRun = async () => {
+    if (!task) return;
+    setStopping(true);
+    try {
+      const updated = await api.cancelTask(task.id);
+      upsertTaskLocal(updated);
+      pushToast(t('taskStoppedToast', { seq: updated.seq_num }), 'info');
+      await refreshOpenTask();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : t('unknownError'), 'error');
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const handleDeleteTask = async () => {
+    if (!task) return;
+    const seq = task.seq_num;
+    try {
+      await api.deleteTask(task.id);
+      removeTaskLocal(task.id);
+      pushToast(t('taskDeletedToast', { seq }), 'info');
+      onClose();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : t('unknownError'), 'error');
+    }
+  };
+
+  const handlePostComment = async (triggersResume: boolean) => {
+    if (!task || !commentBody.trim()) return;
+    setPostingComment(true);
+    try {
+      const res = await api.createTaskComment(task.id, {
+        body: commentBody.trim(),
+        triggers_resume: triggersResume,
+      });
+      setCommentBody('');
+      upsertTaskLocal(res.task);
+      await refreshOpenTask();
+      pushToast(
+        triggersResume
+          ? t('commentResumedToast', { seq: task.seq_num })
+          : t('commentPostedToast'),
+        'success'
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : t('unknownError'), 'error');
+    } finally {
+      setPostingComment(false);
+    }
+  };
+
+  const focusReplyBox = () => {
+    setActiveTab('overview');
+    window.setTimeout(() => {
+      commentBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      commentBoxRef.current?.focus();
+    }, 50);
+  };
+
+  const compName = project?.components.find((c) => c.id === task?.component_id)?.name;
+  const claimedWorkerName = task?.claimed_by_worker_id
+    ? workerMap.get(task.claimed_by_worker_id) || task.claimed_by_worker_id
+    : null;
+
+  const allLogsText = openTaskLogs
+    .map((l) => `[${formatTimeShort(l.created_at, locale)}] [${l.stream}] ${l.content}`)
+    .join('\n');
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex justify-end bg-black/35"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label={task ? `#${task.seq_num} ${task.title}` : t('loading')}
+        className="w-full sm:max-w-2xl h-full flex flex-col border-l overflow-hidden"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-subtle)',
+          boxShadow: 'var(--shadow-drawer)',
+        }}
+      >
+        {openTaskLoading && !task ? (
+          <div className="p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="h-6 w-32 rounded-lg skeleton" />
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg"
+                style={{ color: 'var(--text-muted)' }}
+                aria-label={t('close')}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="h-7 w-3/4 rounded-lg skeleton" />
+            <div className="h-24 rounded-xl skeleton" />
+            <div className="h-40 rounded-xl skeleton" />
+          </div>
+        ) : !task ? (
+          <div className="p-6 flex items-center justify-between">
+            <span className="text-sm" style={{ color: 'var(--text-muted)' }}>
+              {t('unknownError')}
+            </span>
+            <button type="button" onClick={onClose} className="p-1.5 rounded-lg">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Sticky Drawer Header */}
+            <header
+              className="px-4 sm:px-6 pt-4 pb-3 border-b space-y-3 shrink-0"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="font-mono text-xs font-semibold tabular-nums"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    #{task.seq_num}
+                  </span>
+                  {compName && <ComponentTag name={compName} />}
+                  <StatusBadge status={task.status} compact />
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <ConfirmInline
+                    prompt={t('deleteTaskConfirm', { seq: task.seq_num })}
+                    triggerLabel={t('deleteTaskLabel')}
+                    onConfirm={handleDeleteTask}
+                    iconOnly
+                  />
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="p-1.5 rounded-lg transition-colors"
+                    style={{ color: 'var(--text-muted)' }}
+                    aria-label={t('close')}
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Editable Title */}
+              {editingTitle ? (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (titleDraft.trim() && titleDraft.trim() !== task.title) {
+                      await patchTask({ title: titleDraft.trim() });
+                    }
+                    setEditingTitle(false);
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    autoFocus
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    className="flex-1 rounded-xl border px-3 py-1.5 text-base font-semibold"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--accent)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingMeta || !titleDraft.trim()}
+                    className="rounded-lg px-3 py-1.5 text-xs font-medium"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                  >
+                    {t('save')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingTitle(false)}
+                    className="rounded-lg px-2 py-1.5 text-xs"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {t('cancel')}
+                  </button>
+                </form>
+              ) : (
+                <h2
+                  onClick={() => {
+                    setTitleDraft(task.title);
+                    setEditingTitle(true);
+                  }}
+                  className="text-base sm:text-lg font-semibold leading-snug tracking-tight cursor-text rounded-lg -mx-1.5 px-1.5 py-0.5 transition-colors"
+                  style={{ color: 'var(--text-primary)' }}
+                  title={t('edit')}
+                >
+                  {task.title}
+                </h2>
+              )}
+
+              {/* Navigation Tabs */}
+              <div className="flex items-center gap-1 pt-1" role="tablist">
+                {(
+                  [
+                    {
+                      id: 'overview',
+                      label: t('tabOverview'),
+                      badge: comments.length > 0 ? comments.length : null,
+                    },
+                    {
+                      id: 'logs',
+                      label: t('tabLogs'),
+                      badge: openTaskLogs.length > 0 ? openTaskLogs.length : null,
+                      live: task.status === 'in_progress',
+                    },
+                    {
+                      id: 'runs',
+                      label: t('tabRuns'),
+                      badge: runs.length > 0 ? runs.length : null,
+                    },
+                  ] as const
+                ).map((tab) => {
+                  const active = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setActiveTab(tab.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors"
+                      style={
+                        active
+                          ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent-text)' }
+                          : { color: 'var(--text-secondary)' }
+                      }
+                    >
+                      {'live' in tab && tab.live && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full animate-pulse-soft"
+                          style={{ backgroundColor: 'var(--status-progress-dot)' }}
+                        />
+                      )}
+                      <span>{tab.label}</span>
+                      {tab.badge !== null && (
+                        <span className="tabular-nums opacity-75">{tab.badge}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </header>
+
+            {/* Drawer Body */}
+            <div className={`flex-1 min-h-0 flex flex-col ${activeTab === 'logs' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
+              {/* Contextual Action Banner (always visible on Overview & Logs) */}
+              {activeTab !== 'runs' && (
+                <div className="px-4 sm:px-6 pt-4 shrink-0">
+                  {task.status === 'in_progress' && (
+                    <div
+                      className="rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                      style={{
+                        backgroundColor: 'var(--status-progress-bg)',
+                        borderColor: 'var(--status-progress-border)',
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div
+                          className="text-sm font-medium flex items-center gap-2"
+                          style={{ color: 'var(--status-progress-text)' }}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full animate-pulse-soft"
+                            style={{ backgroundColor: 'var(--status-progress-dot)' }}
+                          />
+                          <span>
+                            {t('bannerRunningTitle', {
+                              worker: claimedWorkerName || 'worker',
+                            })}
+                          </span>
+                          {task.runner_type && <RunnerBadge runner={task.runner_type} />}
+                        </div>
+                        <p className="text-xs mt-0.5" style={{ color: 'var(--status-progress-text)', opacity: 0.85 }}>
+                          {t('bannerRunningSubtitle')}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={stopping}
+                        onClick={handleStopRun}
+                        className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-opacity disabled:opacity-50"
+                        style={{
+                          backgroundColor: 'var(--status-danger-bg)',
+                          borderColor: 'var(--status-danger-border)',
+                          color: 'var(--status-danger-text)',
+                        }}
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                        <span>{stopping ? t('stoppingRun') : t('stopRunButton')}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {task.status === 'needs_input' && (
+                    <div
+                      className="rounded-xl border px-4 py-3 space-y-2"
+                      style={{
+                        backgroundColor: 'var(--status-input-bg)',
+                        borderColor: 'var(--status-input-border)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div
+                          className="flex items-center gap-2 text-sm font-semibold"
+                          style={{ color: 'var(--status-input-text)' }}
+                        >
+                          <HelpCircle className="w-4 h-4 shrink-0" />
+                          <span>{t('bannerNeedsInputTitle')}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={focusReplyBox}
+                          className="text-xs font-medium underline underline-offset-2"
+                          style={{ color: 'var(--status-input-text)' }}
+                        >
+                          {t('bannerNeedsInputAction')}
+                        </button>
+                      </div>
+                      {task.pending_question && (
+                        <p
+                          className="text-sm leading-relaxed whitespace-pre-wrap"
+                          style={{ color: 'var(--status-input-sub)' }}
+                        >
+                          {task.pending_question}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {task.status === 'in_review' && (
+                    <div
+                      className="rounded-xl border px-4 py-3 space-y-2.5"
+                      style={{
+                        backgroundColor: 'var(--status-review-bg)',
+                        borderColor: 'var(--status-review-border)',
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div
+                          className="flex items-center gap-2 text-sm font-semibold"
+                          style={{ color: 'var(--status-review-text)' }}
+                        >
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{t('bannerInReviewTitle')}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {task.pr_url && (
+                            <a
+                              href={task.pr_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--status-review-border)',
+                                color: 'var(--status-review-text)',
+                              }}
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>{t('openPR')}</span>
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={focusReplyBox}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--status-review-border)',
+                              color: 'var(--status-review-text)',
+                            }}
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>{t('requestRevision')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingMeta}
+                            onClick={() => patchTask({ status: 'done' })}
+                            className="inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium"
+                            style={{
+                              backgroundColor: 'var(--status-review-dot)',
+                              color: '#ffffff',
+                            }}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>{t('approveAndDone')}</span>
+                          </button>
+                        </div>
+                      </div>
+                      <p
+                        className="text-sm leading-relaxed whitespace-pre-wrap"
+                        style={{ color: 'var(--status-review-sub)' }}
+                      >
+                        {task.result_summary || t('bannerInReviewNoSummary')}
+                      </p>
+                    </div>
+                  )}
+
+                  {task.status === 'failed' && (
+                    <div
+                      className="rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                      style={{
+                        backgroundColor: 'var(--status-danger-bg)',
+                        borderColor: 'var(--status-danger-border)',
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div
+                          className="flex items-center gap-2 text-sm font-semibold"
+                          style={{ color: 'var(--status-danger-text)' }}
+                        >
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>{t('bannerFailedTitle')}</span>
+                        </div>
+                        <p className="text-xs mt-0.5" style={{ color: 'var(--status-danger-sub)' }}>
+                          {task.result_summary || t('bannerFailedSubtitle')}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingMeta}
+                        onClick={() => patchTask({ status: 'ready' })}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>{t('retryTaskButton')}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {task.status === 'backlog' && (
+                    <div
+                      className="rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      <div>
+                        <div className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+                          {t('bannerBacklogTitle')}
+                        </div>
+                        <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          {t('bannerBacklogSubtitle')}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingMeta}
+                        onClick={() => patchTask({ status: 'ready' })}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        <span>{t('moveToReadyButton')}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 1: OVERVIEW & DISCUSSION */}
+              {activeTab === 'overview' && (
+                <div className="p-4 sm:p-6 space-y-6 pb-10">
+                  {/* Compact Metadata Controls */}
+                  <div
+                    className="grid grid-cols-2 sm:grid-cols-3 gap-3 rounded-xl border p-3.5"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    <div>
+                      <label
+                        htmlFor="detail-status"
+                        className="block text-[11px] font-medium mb-1"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {t('metadataStatus')}
+                      </label>
+                      <select
+                        id="detail-status"
+                        disabled={savingMeta}
+                        value={task.status}
+                        onChange={(e) => patchTask({ status: e.target.value as TaskStatus })}
+                        className="w-full rounded-lg border px-2 py-1 text-xs font-medium"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {ALL_STATUSES.map((s) => (
+                          <option key={s} value={s}>
+                            {t(`status_${s}`)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="detail-priority"
+                        className="block text-[11px] font-medium mb-1"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {t('metadataPriority')}
+                      </label>
+                      <select
+                        id="detail-priority"
+                        disabled={savingMeta}
+                        value={task.priority}
+                        onChange={(e) => patchTask({ priority: e.target.value as TaskPriority })}
+                        className="w-full rounded-lg border px-2 py-1 text-xs font-medium"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {ALL_PRIORITIES.map((p) => (
+                          <option key={p} value={p}>
+                            {t(`priority_${p}`)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="col-span-2 sm:col-span-1">
+                      <label
+                        htmlFor="detail-worker"
+                        className="block text-[11px] font-medium mb-1"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {t('metadataAssigned')}
+                      </label>
+                      <select
+                        id="detail-worker"
+                        disabled={savingMeta}
+                        value={task.assigned_worker_id || ''}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          patchTask(v ? { assigned_worker_id: v } : { clear_assignee: true });
+                        }}
+                        className="w-full rounded-lg border px-2 py-1 text-xs font-medium"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <option value="">{t('unassigned')}</option>
+                        {workers.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name} ({w.status})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {task.branch_name && (
+                      <div className="col-span-2 sm:col-span-3 pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <div className="flex items-center gap-1.5 min-w-0 text-xs">
+                          <GitBranch className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                          <span className="font-mono truncate" style={{ color: 'var(--text-primary)' }}>
+                            {task.branch_name}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <CopyButton value={task.branch_name} compact />
+                          {task.pr_url && (
+                            <a
+                              href={task.pr_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--accent-text)',
+                              }}
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>{t('openPR')}</span>
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {task.ai_session_id && (
+                      <div className="col-span-2 sm:col-span-3 pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <div className="flex items-center gap-1.5 min-w-0 text-xs">
+                          <Terminal className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                          <span style={{ color: 'var(--text-muted)' }}>{t('metadataAttach')}:</span>
+                          <code className="font-mono truncate" style={{ color: 'var(--text-primary)' }}>
+                            aptask attach #{task.seq_num}
+                          </code>
+                        </div>
+                        <CopyButton value={`aptask attach #${task.seq_num}`} compact />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Description */}
+                  <section>
+                    <div className="flex items-center justify-between mb-2">
+                      <h3 className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                        {t('descriptionHeading')}
+                      </h3>
+                      {!editingDesc && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDescDraft(task.description);
+                            setEditingDesc(true);
+                          }}
+                          className="text-xs font-medium"
+                          style={{ color: 'var(--accent-text)' }}
+                        >
+                          {t('edit')}
+                        </button>
+                      )}
+                    </div>
+
+                    {editingDesc ? (
+                      <div className="space-y-2">
+                        <textarea
+                          rows={5}
+                          autoFocus
+                          value={descDraft}
+                          onChange={(e) => setDescDraft(e.target.value)}
+                          className="w-full rounded-xl border px-3 py-2 text-sm leading-relaxed"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-strong)',
+                            color: 'var(--text-primary)',
+                          }}
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingDesc(false)}
+                            className="rounded-lg px-3 py-1.5 text-xs font-medium"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            {t('cancel')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingMeta}
+                            onClick={async () => {
+                              await patchTask({ description: descDraft });
+                              setEditingDesc(false);
+                            }}
+                            className="rounded-lg px-3 py-1.5 text-xs font-medium"
+                            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                          >
+                            {t('saveChanges')}
+                          </button>
+                        </div>
+                      </div>
+                    ) : task.description ? (
+                      <Markdown content={task.description} />
+                    ) : (
+                      <p className="text-sm italic" style={{ color: 'var(--text-muted)' }}>
+                        {t('noDescription')}
+                      </p>
+                    )}
+                  </section>
+
+                  {/* Discussion & Comments */}
+                  <section className="pt-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <h3 className="text-xs font-semibold mb-3" style={{ color: 'var(--text-secondary)' }}>
+                      {t('discussionHeading')} ({comments.length})
+                    </h3>
+
+                    {comments.length === 0 ? (
+                      <p className="text-sm mb-4" style={{ color: 'var(--text-muted)' }}>
+                        {t('noCommentsYet')}
+                      </p>
+                    ) : (
+                      <div className="space-y-3 mb-5">
+                        {comments.map((comment) => {
+                          const isAI = comment.author_type === 'ai';
+                          const isSystem = comment.author_type === 'system';
+                          const authorLabel = isAI
+                            ? t('authorAI')
+                            : isSystem
+                              ? t('authorSystem')
+                              : comment.author_name || 'Member';
+
+                          return (
+                            <div
+                              key={comment.id}
+                              className="rounded-xl border px-3.5 py-3"
+                              style={{
+                                backgroundColor: isAI ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                                borderColor: isAI ? 'var(--accent-soft-border)' : 'var(--border-subtle)',
+                              }}
+                            >
+                              <div className="flex items-center justify-between gap-2 mb-1.5">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className="w-5 h-5 rounded-full inline-flex items-center justify-center"
+                                    style={{
+                                      backgroundColor: 'var(--bg-surface)',
+                                      color: isAI ? 'var(--accent-text)' : 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {isAI ? (
+                                      <Bot className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <UserIcon className="w-3.5 h-3.5" />
+                                    )}
+                                  </span>
+                                  <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                    {authorLabel}
+                                  </span>
+                                  {comment.triggers_resume && (
+                                    <span
+                                      className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                                      style={{
+                                        backgroundColor: 'var(--status-ready-bg)',
+                                        color: 'var(--status-ready-text)',
+                                      }}
+                                    >
+                                      {t('resumedBadge')}
+                                    </span>
+                                  )}
+                                </div>
+                                <span
+                                  className="text-[11px] tabular-nums"
+                                  style={{ color: 'var(--text-muted)' }}
+                                  title={formatDateTime(comment.created_at, locale)}
+                                >
+                                  {formatRelativeTime(comment.created_at, locale)}
+                                </span>
+                              </div>
+                              <Markdown content={comment.body} />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Composer */}
+                    <div
+                      className="rounded-xl border p-3 space-y-2.5"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      <textarea
+                        ref={commentBoxRef}
+                        rows={3}
+                        value={commentBody}
+                        onChange={(e) => setCommentBody(e.target.value)}
+                        placeholder={
+                          canResumeViaComment
+                            ? t('commentPlaceholderResume')
+                            : t('commentPlaceholderDefault')
+                        }
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && commentBody.trim() && !postingComment) {
+                            e.preventDefault();
+                            handlePostComment(canResumeViaComment);
+                          }
+                        }}
+                        className="w-full rounded-lg border px-3 py-2 text-sm leading-relaxed resize-y"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      />
+
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {canResumeViaComment ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={postingComment || !commentBody.trim()}
+                              onClick={() => handlePostComment(false)}
+                              className="rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--border-strong)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              {t('postComment')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={postingComment || !commentBody.trim()}
+                              onClick={() => handlePostComment(true)}
+                              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                              style={{
+                                backgroundColor: 'var(--accent)',
+                                color: 'var(--accent-fg)',
+                              }}
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              <span>
+                                {postingComment
+                                  ? t('postingComment')
+                                  : task.status === 'in_review'
+                                    ? t('sendRevision')
+                                    : t('replyAndResume')}
+                              </span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={postingComment || !commentBody.trim()}
+                            onClick={() => handlePostComment(false)}
+                            className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                            style={{
+                              backgroundColor: 'var(--accent)',
+                              color: 'var(--accent-fg)',
+                            }}
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>{postingComment ? t('postingComment') : t('postComment')}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              )}
+
+              {/* TAB 2: LIVE LOGS */}
+              {activeTab === 'logs' && (
+                <div className="p-4 sm:p-6 flex flex-col flex-1 min-h-0 gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      className="inline-flex items-center rounded-lg border p-0.5 text-xs"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      {(
+                        [
+                          { id: 'all', label: t('logsFilterAll') },
+                          { id: 'step', label: t('logsFilterStep') },
+                          { id: 'stdout', label: t('logsFilterOutput') },
+                          { id: 'stderr', label: t('logsFilterError') },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setLogFilter(f.id)}
+                          className="rounded-md px-2.5 py-1 font-medium transition-colors"
+                          style={
+                            logFilter === f.id
+                              ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
+                              : { color: 'var(--text-muted)' }
+                          }
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {openTaskLogs.length > 0 && (
+                      <CopyButton value={allLogsText} label={t('logsCopyAll')} />
+                    )}
+                  </div>
+
+                  <div className="relative flex-1 min-h-[320px] flex flex-col rounded-xl border overflow-hidden"
+                    style={{
+                      backgroundColor: 'var(--bg-terminal)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    <div
+                      ref={logsScrollRef}
+                      onScroll={(e) => {
+                        const el = e.currentTarget;
+                        const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+                        setStickToBottom(nearBottom);
+                      }}
+                      className="flex-1 overflow-y-auto p-3.5 font-mono text-xs leading-relaxed space-y-1 text-stone-200"
+                    >
+                      {openTaskLogsLoading && openTaskLogs.length === 0 ? (
+                        <div className="text-stone-400">{t('loading')}</div>
+                      ) : filteredLogs.length === 0 ? (
+                        <div className="text-stone-400 py-8 text-center">
+                          {task.status === 'in_progress'
+                            ? t('logsEmptyRunning')
+                            : t('logsEmptyIdle')}
+                        </div>
+                      ) : (
+                        filteredLogs.map((entry) => {
+                          const streamColor =
+                            entry.stream === 'stderr'
+                              ? '#f4978e'
+                              : entry.stream === 'step'
+                                ? '#8ecae6'
+                                : entry.stream === 'system'
+                                  ? '#e9c46a'
+                                  : '#d6d3d1';
+
+                          return (
+                            <div key={entry.id} className="flex items-start gap-2.5 break-words">
+                              <span className="text-stone-500 tabular-nums shrink-0 select-none">
+                                {formatTimeShort(entry.created_at, locale)}
+                              </span>
+                              <span
+                                className="uppercase text-[10px] w-11 shrink-0 pt-0.5 select-none"
+                                style={{ color: streamColor }}
+                              >
+                                {entry.stream}
+                              </span>
+                              <span className="whitespace-pre-wrap flex-1 min-w-0" style={{ color: entry.stream === 'stderr' ? '#f8b4ad' : '#e7e5e4' }}>
+                                {entry.content}
+                              </span>
+                            </div>
+                          );
+                        })
+                      )}
+                      <div ref={logsEndRef} />
+                    </div>
+
+                    {!stickToBottom && filteredLogs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStickToBottom(true);
+                          if (logsScrollRef.current) {
+                            logsScrollRef.current.scrollTop = logsScrollRef.current.scrollHeight;
+                          }
+                        }}
+                        className="absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium"
+                        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                        <span>{t('logsJumpLatest')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: RUNS HISTORY */}
+              {activeTab === 'runs' && (
+                <div className="p-4 sm:p-6">
+                  {runs.length === 0 ? (
+                    <p className="text-sm text-center py-12" style={{ color: 'var(--text-muted)' }}>
+                      {t('runsEmpty')}
+                    </p>
+                  ) : (
+                    <div
+                      className="rounded-xl border divide-y overflow-hidden"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      {runs.map((run) => {
+                        const workerName = workerMap.get(run.worker_id) || run.worker_id;
+                        return (
+                          <div
+                            key={run.id}
+                            className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                            style={{ borderColor: 'var(--border-subtle)' }}
+                          >
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex items-center gap-2">
+                                <RunnerBadge runner={run.runner_type} />
+                                <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                                  {workerName}
+                                </span>
+                                <span
+                                  className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                  style={{
+                                    backgroundColor: 'var(--bg-subtle)',
+                                    color: 'var(--text-secondary)',
+                                  }}
+                                >
+                                  {run.status === 'running' ? t('runRunning') : run.status}
+                                </span>
+                                {run.exit_code !== null && run.exit_code !== undefined && (
+                                  <span className="font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                                    {t('runExitCode', { code: run.exit_code })}
+                                  </span>
+                                )}
+                              </div>
+                              {run.ai_session_id && (
+                                <div className="font-mono text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                                  {run.ai_session_id}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="text-right tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                              <div>{formatDateTime(run.started_at, locale)}</div>
+                              {run.finished_at && (
+                                <div className="text-[11px]">
+                                  → {formatTimeShort(run.finished_at, locale)}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </aside>
+    </div>
+  );
+}

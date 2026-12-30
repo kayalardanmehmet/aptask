@@ -1,1 +1,211 @@
 @import "tailwindcss";
+
+/* Calm Stone & Petrol — OKLCH semantic tokens (Light & Dark) */
+:root {
+  color-scheme: light;
+
+  --bg-canvas: oklch(0.985 0.004 85);
+  --bg-rail: oklch(0.964 0.006 85);
+  --bg-surface: oklch(1.000 0.002 85);
+  --bg-subtle: oklch(0.955 0.006 85);
+  --bg-hover: oklch(0.935 0.007 85);
+  --bg-terminal: oklch(0.180 0.007 75);
+
+  --border-subtle: oklch(0.902 0.006 85);
+  --border-strong: oklch(0.825 0.008 85);
+
+  --text-primary: oklch(0.215 0.008 75);
+  --text-secondary: oklch(0.420 0.008 75);
+  --text-muted: oklch(0.485 0.008 75);
+
+  /* Petrol / Calm Teal primary accent */
+  --accent: oklch(0.455 0.092 204);
+  --accent-hover: oklch(0.395 0.092 204);
+  --accent-fg: oklch(0.985 0.004 204);
+  --accent-soft: oklch(0.945 0.024 204);
+  --accent-soft-border: oklch(0.865 0.045 204);
+  --accent-text: oklch(0.375 0.088 204);
+
+  /* Semantic status palette (muted, WCAG AA >= 4.5:1) */
+  --status-ready-bg: oklch(0.948 0.022 238);
+  --status-ready-border: oklch(0.870 0.042 238);
+  --status-ready-text: oklch(0.400 0.095 238);
+  --status-ready-dot: oklch(0.520 0.110 238);
+
+  --status-progress-bg: oklch(0.945 0.026 204);
+  --status-progress-border: oklch(0.860 0.048 204);
+  --status-progress-text: oklch(0.375 0.090 204);
+  --status-progress-dot: oklch(0.480 0.100 204);
+
+  --status-input-bg: oklch(0.962 0.036 80);
+  --status-input-border: oklch(0.875 0.068 78);
+  --status-input-text: oklch(0.415 0.105 68);
+  --status-input-sub: oklch(0.480 0.085 70);
+  --status-input-dot: oklch(0.620 0.135 72);
+
+  --status-review-bg: oklch(0.952 0.028 160);
+  --status-review-border: oklch(0.865 0.052 160);
+  --status-review-text: oklch(0.365 0.090 160);
+  --status-review-sub: oklch(0.435 0.070 160);
+  --status-review-dot: oklch(0.510 0.115 160);
+
+  --status-danger-bg: oklch(0.958 0.026 26);
+  --status-danger-border: oklch(0.875 0.056 26);
+  --status-danger-text: oklch(0.440 0.135 26);
+  --status-danger-sub: oklch(0.500 0.100 26);
+  --status-danger-dot: oklch(0.560 0.165 26);
+
+  --shadow-popover: 0 12px 32px -8px oklch(0.20 0.01 75 / 0.12), 0 2px 6px -1px oklch(0.20 0.01 75 / 0.06);
+  --shadow-drawer: -12px 0 36px -12px oklch(0.20 0.01 75 / 0.14);
+}
+
+.dark {
+  color-scheme: dark;
+
+  --bg-canvas: oklch(0.165 0.007 75);
+  --bg-rail: oklch(0.145 0.007 75);
+  --bg-surface: oklch(0.205 0.007 75);
+  --bg-subtle: oklch(0.186 0.007 75);
+  --bg-hover: oklch(0.242 0.008 75);
+  --bg-terminal: oklch(0.135 0.006 75);
+
+  --border-subtle: oklch(0.278 0.008 75);
+  --border-strong: oklch(0.360 0.009 75);
+
+  --text-primary: oklch(0.935 0.005 85);
+  --text-secondary: oklch(0.755 0.007 80);
+  --text-muted: oklch(0.625 0.008 80);
+
+  --accent: oklch(0.685 0.092 200);
+  --accent-hover: oklch(0.740 0.092 200);
+  --accent-fg: oklch(0.150 0.012 200);
+  --accent-soft: oklch(0.255 0.036 202);
+  --accent-soft-border: oklch(0.345 0.052 202);
+  --accent-text: oklch(0.790 0.085 200);
+
+  --status-ready-bg: oklch(0.245 0.032 238);
+  --status-ready-border: oklch(0.345 0.050 238);
+  --status-ready-text: oklch(0.800 0.085 238);
+  --status-ready-dot: oklch(0.690 0.105 238);
+
+  --status-progress-bg: oklch(0.250 0.036 202);
+  --status-progress-border: oklch(0.350 0.055 202);
+  --status-progress-text: oklch(0.800 0.085 200);
+  --status-progress-dot: oklch(0.700 0.105 200);
+
+  --status-input-bg: oklch(0.255 0.042 75);
+  --status-input-border: oklch(0.375 0.068 75);
+  --status-input-text: oklch(0.845 0.105 80);
+  --status-input-sub: oklch(0.765 0.075 78);
+  --status-input-dot: oklch(0.780 0.125 78);
+
+  --status-review-bg: oklch(0.245 0.038 160);
+  --status-review-border: oklch(0.355 0.058 160);
+  --status-review-text: oklch(0.815 0.095 160);
+  --status-review-sub: oklch(0.740 0.070 160);
+  --status-review-dot: oklch(0.710 0.115 160);
+
+  --status-danger-bg: oklch(0.250 0.045 26);
+  --status-danger-border: oklch(0.375 0.075 26);
+  --status-danger-text: oklch(0.820 0.115 26);
+  --status-danger-sub: oklch(0.745 0.085 26);
+  --status-danger-dot: oklch(0.700 0.145 26);
+
+  --shadow-popover: 0 16px 40px -8px oklch(0.05 0.005 75 / 0.55), 0 2px 8px -1px oklch(0.05 0.005 75 / 0.40);
+  --shadow-drawer: -16px 0 42px -12px oklch(0.05 0.005 75 / 0.55);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, system-ui, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    caret-color: var(--accent);
+    min-height: 100%;
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--text-muted);
+    opacity: 1;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+@keyframes pulse-soft {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+}
+
+.animate-pulse-soft {
+  animation: pulse-soft 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes skeleton-shimmer {
+  0%, 100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.skeleton {
+  background-color: var(--bg-subtle);
+  animation: skeleton-shimmer 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse-soft,
+  .skeleton {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

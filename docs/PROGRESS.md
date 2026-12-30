@@ -1,7 +1,7 @@
 # Development Progress — aptask
 
 ## Current Status
-- **Active Phase:** Phase 4 — Web & Mobile PWA Interface (Multi-Language) (Ready to Start)
+- **Active Phase:** Phase 5 — Attachments (`local` + `S3/R2`) & Web Push Notifications (Ready to Start)
 - **Last Updated:** 2026-12-30
 
 ## Phase Summary
@@ -11,8 +11,8 @@
 | Phase 1 | Core Go Server, SQLite Schema & Authentication | ✅ Completed |
 | Phase 2 | WebSocket Hub, CLI Daemon Core & Git Worktree Manager | ✅ Completed |
 | Phase 3 | `agy` & `claude` Adapters, PR Automation & OS Service | ✅ Completed |
-| Phase 4 | Web & Mobile PWA Interface (Multi-Language) | 🔜 Next |
-| Phase 5 | Attachments (`local` + `S3/R2`) & Web Push Notifications | ⏳ Pending |
+| Phase 4 | Web & Mobile PWA Interface (Multi-Language) | ✅ Completed |
+| Phase 5 | Attachments (`local` + `S3/R2`) & Web Push Notifications | 🔜 Next |
 | Phase 6 | Production Docker Packaging, Releases & E2E Verification | ⏳ Pending |
 
 ---
@@ -38,14 +38,26 @@
 
 ---
 
-## Next Up (Phase 4)
-1. Login view, Team & Worker status dashboard, and Project -> Component settings UI
-2. Unified Project Board (Kanban & Mobile List views) with Component filter pills and fast task creation modal
-3. Task detail drawer/page with live streaming logs, branch/PR links, comment & Resume/Revise flow, remote Stop button, and full `en`/`tr`/`de`/`es` localization
+## Completed in Phase 4
+- [x] Calm Stone & Petrol OKLCH design system (`web/src/index.css`, `web/src/theme/index.tsx`) with zero-FOUC Light / Dark / System theme switching, WCAG AA contrast (`>= 4.5:1`), and Impeccable Operate-mode polish
+- [x] Typed REST API client (`web/src/lib/api.ts`), reconnecting `/api/ws/client` WebSocket manager (`web/src/lib/ws.ts`), History-API router with `?task=` deep links (`web/src/lib/router.ts`), and real-time `AppStore` (`web/src/store/AppStore.tsx`)
+- [x] Closed-team Login view, responsive Desktop sidebar + Mobile top/bottom navigation shell, and first-run empty project onboarding
+- [x] Unified Project Board (`web/src/components/BoardView.tsx`): 5-column Kanban (with desktop drag-and-drop & quick `Queue` action) + attention-first Mobile List view, Component filter pills, search (`/`), archive toggle, and fast Task Creation modal/sheet (`n`)
+- [x] Task Detail Drawer (`web/src/components/TaskDetailDrawer.tsx`): contextual status banners, remote **Stop run**, **Reply & Resume AI / Request Revision**, copyable branch & `aptask attach #<seq>`, safe Markdown renderer, real-time **Live Logs** viewer with stream filters & smart auto-scroll, and **Runs** history
+- [x] Live **Workers** presence dashboard with one-time token reveal & CLI setup commands, **Project & Component Settings** CRUD, and admin-aware **Team** directory
+- [x] Complete type-checked localization across `en`, `tr`, `de`, and `es` with `Intl.RelativeTimeFormat` timestamps
+
+---
+
+## Next Up (Phase 5)
+1. Pluggable attachment storage backend (`local` `/data/uploads` driver + `s3` Cloudflare R2 / AWS S3 driver)
+2. Mobile gallery/camera upload and desktop clipboard image paste in task creation & comments
+3. CLI attachment sync into `.aptask/attachments/` inside active worktrees and VAPID Web Push notifications
 
 ---
 
 ## Session Changelog
+- **2026-12-30 (Phase 4):** Built the complete multi-language (`en`/`tr`/`de`/`es`) React + TypeScript + Tailwind v4 PWA with Light/Dark Calm Stone & Petrol OKLCH theming, live WebSocket synchronization, Kanban & Mobile List boards, Task Detail drawer with streaming logs and Resume/Stop flows, Workers/Settings/Team management, and verified visually across Desktop & Mobile with Impeccable (`0 anti-patterns`, `0 contrast advisories`).
 - **2026-12-30 (Phase 3):** Implemented unified AI CLI `Runner` framework with process-group isolation and guardrails, `agy` & `claude` `stream-json` adapters, automated Git commit/push and 3-tier GitHub PR creation, `RunnerExecutor` daemon wiring, interactive `aptask attach`, and macOS `launchd` / Linux `systemd` background service management with race-tested end-to-end coverage.
 - **2026-12-30 (Phase 2):** Implemented real-time WebSocket Hub, worker heartbeat/presence watchdog, atomic task claiming with resume affinity, CLI config/client/commands (`login`, `init`, `daemon`, `status`, `cleanup`), Git Worktree manager, and CLI daemon core with full race-tested end-to-end coverage.
 - **2026-12-30 (Phase 1):** Implemented SQLite WAL database layer, migrations, closed-team authentication, worker token verification, and full Project/Component/Task/Comment REST APIs with end-to-end integration tests.

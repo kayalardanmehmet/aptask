@@ -40,12 +40,12 @@ Development is structured into 6 incremental, end-to-end verifiable phases.
 
 ---
 
-## Phase 4: Web & Mobile PWA Interface (Multi-Language)
-- [ ] Login view, Team & Worker status dashboard, and Project -> Component settings UI
-- [ ] Unified Project Board (Kanban & Mobile List views) with quick Component filter pills
-- [ ] Fast task creation modal/sheet (`Backlog` vs immediate `Ready`, priority, component, worker assignment)
-- [ ] Task detail drawer/page: live streaming AI logs, branch/PR links, comment & **Resume / Revise** flow, and remote **Stop** button
-- [ ] Full localization across `en`, `tr`, `de`, and `es`
+## Phase 4: Web & Mobile PWA Interface (Multi-Language) ✅
+- [x] Login view, Team & Worker status dashboard, and Project -> Component settings UI
+- [x] Unified Project Board (Kanban & Mobile List views) with quick Component filter pills
+- [x] Fast task creation modal/sheet (`Backlog` vs immediate `Ready`, priority, component, worker assignment)
+- [x] Task detail drawer/page: live streaming AI logs, branch/PR links, comment & **Resume / Revise** flow, and remote **Stop** button
+- [x] Full localization across `en`, `tr`, `de`, and `es`
 
 ---
 
