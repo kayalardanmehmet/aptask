@@ -1,0 +1,25 @@
+# Binaries
+bin/
+aptask
+aptask-server
+
+# Local SQLite & runtime data
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Web build & dependencies
+web/node_modules/
+web/dist/
+web/.vite/
+
+# Environment & secrets
+.env
+.env.local
+deploy/.env
+
+# OS & Editor
+.DS_Store
+.idea/
+.vscode/

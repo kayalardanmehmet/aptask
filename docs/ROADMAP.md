@@ -1,0 +1,63 @@
+# Development Roadmap — aptask
+
+Development is structured into 6 incremental, end-to-end verifiable phases.
+
+---
+
+## Phase 0: Project Memory, OSS Governance & Monorepo Foundation ✅
+- [x] Finalize product & architecture decisions (`/grill-me` design review + OSS governance)
+- [x] Create living project memory in `docs/` (`PRD`, `ARCHITECTURE`, `DECISIONS`, `ROADMAP`, `PROGRESS`)
+- [x] Add `AGPL-3.0` `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, and GitHub Actions CI (`.github/workflows/ci.yml`)
+- [x] Scaffold Go module (`cmd/server`, `cmd/aptask`, `internal/protocol`), React + Vite + Tailwind PWA (`web/` with `i18n`), and zero-config Docker + optional Litestream (`deploy/`)
+
+---
+
+## Phase 1: Core Go Server, SQLite Schema & Authentication
+- [ ] Pure-Go SQLite (`modernc.org/sqlite`) connection in WAL mode with embedded SQL migrations
+- [ ] Initial administrator bootstrap via environment variables (`APTASK_ADMIN_EMAIL`, `APTASK_ADMIN_PASSWORD`)
+- [ ] Session authentication (long-lived HTTP-only cookie / bearer token) & team member management endpoints
+- [ ] Worker registration / token minting & CLI authentication verification endpoint
+- [ ] REST CRUD endpoints for `Projects`, `Components`, `Tasks`, and `Task Comments`
+
+---
+
+## Phase 2: WebSocket Hub, CLI Daemon Core & Git Worktree Manager
+- [ ] Real-time WebSocket Hub (`/api/ws/worker` and `/api/ws/client`)
+- [ ] Worker online/busy presence, heartbeat tracking, and atomic task claiming (`POST /api/worker/tasks/claim`)
+- [ ] CLI configuration store (`~/.config/aptask/config.json`), `aptask login`, and interactive `aptask init`
+- [ ] `git worktree` lifecycle manager: branch creation, `copy_files`, `setup_command`, and automatic cleanup on `Done` / `Cancelled`
+
+---
+
+## Phase 3: AI CLI Runner Adapters (`agy` & `claude`), PR Automation & OS Service
+- [ ] Unified `Runner` interface with guardrail system prompts, process-group management, and execution timeouts
+- [ ] `agy` adapter (`stream-json` event parser, `conversation_id` capture, `--conversation` resumption)
+- [ ] `claude` adapter (`stream-json` event parser, `session_id` capture, `--resume` resumption)
+- [ ] Live batched step/log streaming (`task.log_batch`) and remote task cancellation (`task.cancel`)
+- [ ] Automated commit, branch push, and GitHub PR creation (`gh` CLI + GitHub REST API / compare link fallback)
+- [ ] Interactive local session takeover via `aptask attach <task-id>`
+- [ ] Background OS daemon installer (`aptask service install|start|stop|status|logs` for macOS `launchd` and Linux `systemd`)
+
+---
+
+## Phase 4: Web & Mobile PWA Interface (Multi-Language)
+- [ ] Login view, Team & Worker status dashboard, and Project -> Component settings UI
+- [ ] Unified Project Board (Kanban & Mobile List views) with quick Component filter pills
+- [ ] Fast task creation modal/sheet (`Backlog` vs immediate `Ready`, priority, component, worker assignment)
+- [ ] Task detail drawer/page: live streaming AI logs, branch/PR links, comment & **Resume / Revise** flow, and remote **Stop** button
+- [ ] Full localization across `en`, `tr`, `de`, and `es`
+
+---
+
+## Phase 5: Attachments (`local` + `S3/R2`) & Web Push Notifications
+- [ ] Pluggable storage backend (`local` `/data/uploads` driver + `s3` Cloudflare R2 / AWS S3 driver)
+- [ ] Mobile gallery/camera upload and desktop clipboard image paste in task creation & comments
+- [ ] CLI attachment sync into `.aptask/attachments/` inside the active worktree for multimodal AI inspection
+- [ ] VAPID Web Push subscription & notification dispatcher (`Needs Input`, `In Review`, `Failed`)
+
+---
+
+## Phase 6: Production Docker Packaging, Releases & End-to-End Verification
+- [ ] Production multi-stage `Dockerfile` and `docker-compose.yml` (`default` zero-config + `backup` Litestream profile)
+- [ ] Cross-platform CLI release automation (GoReleaser / GitHub Releases for macOS & Linux)
+- [ ] End-to-end verification across real repositories with `agy` and `claude`
