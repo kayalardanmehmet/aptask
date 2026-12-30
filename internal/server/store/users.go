@@ -273,6 +273,31 @@ func (s *Store) DeleteWorker(ctx context.Context, id string) error {
 	return nil
 }
 
+func (s *Store) GetWorkerByID(ctx context.Context, id string) (protocol.Worker, error) {
+	var w protocol.Worker
+	var status string
+	var lastSeen sql.NullTime
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, name, hostname, owner_user_id, status, max_concurrency, last_seen_at, created_at
+		FROM workers WHERE id = ?
+	`, id).Scan(&w.ID, &w.Name, &w.Hostname, &w.OwnerUserID, &status, &w.MaxConcurrency, &lastSeen, &w.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.Worker{}, ErrNotFound
+	}
+	if err != nil {
+		return protocol.Worker{}, err
+	}
+	w.Status = protocol.WorkerStatus(status)
+	w.LastSeenAt = parseNullTime(lastSeen)
+	w.CreatedAt = w.CreatedAt.UTC()
+	bindings, err := s.ListWorkerBindings(ctx, w.ID)
+	if err != nil {
+		return protocol.Worker{}, err
+	}
+	w.Bindings = bindings
+	return w, nil
+}
+
 func (s *Store) UpdateWorkerPresence(ctx context.Context, workerID, hostname string, status protocol.WorkerStatus) error {
 	now := time.Now().UTC()
 	if hostname != "" {
@@ -287,6 +312,65 @@ func (s *Store) UpdateWorkerPresence(ctx context.Context, workerID, hostname str
 		string(status), now, workerID,
 	)
 	return err
+}
+
+// MarkAllWorkersOffline resets stale online/busy worker states on server startup.
+func (s *Store) MarkAllWorkersOffline(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE workers SET status = 'offline' WHERE status != 'offline'`)
+	return err
+}
+
+// MarkStaleWorkersOffline transitions workers whose last_seen_at is older than staleBefore to offline.
+func (s *Store) MarkStaleWorkersOffline(ctx context.Context, staleBefore time.Time) ([]protocol.Worker, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, name, hostname, owner_user_id, max_concurrency, last_seen_at, created_at
+		FROM workers
+		WHERE status != 'offline' AND (last_seen_at IS NULL OR last_seen_at < ?)
+	`, staleBefore.UTC())
+	if err != nil {
+		return nil, err
+	}
+
+	var stale []protocol.Worker
+	for rows.Next() {
+		var w protocol.Worker
+		var lastSeen sql.NullTime
+		if err := rows.Scan(&w.ID, &w.Name, &w.Hostname, &w.OwnerUserID, &w.MaxConcurrency, &lastSeen, &w.CreatedAt); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		w.Status = protocol.WorkerOffline
+		w.LastSeenAt = parseNullTime(lastSeen)
+		w.CreatedAt = w.CreatedAt.UTC()
+		w.Bindings = []protocol.WorkerBinding{}
+		stale = append(stale, w)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	if len(stale) == 0 {
+		return nil, nil
+	}
+
+	for _, w := range stale {
+		if _, err := tx.ExecContext(ctx, `UPDATE workers SET status = 'offline' WHERE id = ?`, w.ID); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return stale, nil
 }
 
 func (s *Store) UpsertWorkerBinding(ctx context.Context, workerID, componentID string, runner protocol.RunnerType, localPath string) (protocol.WorkerBinding, error) {

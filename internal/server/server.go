@@ -14,6 +14,7 @@ import (
 type Server struct {
 	cfg   Config
 	store *store.Store
+	hub   *Hub
 	mux   *http.ServeMux
 }
 
@@ -21,6 +22,7 @@ func New(cfg Config, st *store.Store) *Server {
 	s := &Server{
 		cfg:   cfg,
 		store: st,
+		hub:   NewHub(st),
 		mux:   http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -29,6 +31,14 @@ func New(cfg Config, st *store.Store) *Server {
 
 func (s *Server) Handler() http.Handler {
 	return s.mux
+}
+
+func (s *Server) Hub() *Hub {
+	return s.hub
+}
+
+func (s *Server) Shutdown() {
+	s.hub.Shutdown()
 }
 
 func (s *Server) registerRoutes() {
@@ -53,6 +63,13 @@ func (s *Server) registerRoutes() {
 	// Worker CLI Authenticated Endpoints
 	s.mux.HandleFunc("GET /api/worker/whoami", s.requireWorker(s.handleWorkerWhoAmI))
 	s.mux.HandleFunc("POST /api/worker/bindings", s.requireWorker(s.handleWorkerUpsertBinding))
+	s.mux.HandleFunc("POST /api/worker/tasks/claim", s.requireWorker(s.handleWorkerClaimTask))
+	s.mux.HandleFunc("PATCH /api/worker/tasks/{id}", s.requireWorker(s.handleWorkerUpdateTask))
+	s.mux.HandleFunc("GET /api/worker/tasks/cleanup", s.requireWorker(s.handleWorkerCleanupTasks))
+
+	// WebSocket Channels
+	s.mux.HandleFunc("GET /api/ws/worker", s.requireWorker(s.handleWorkerWS))
+	s.mux.HandleFunc("GET /api/ws/client", s.requireUser(s.handleClientWS))
 
 	// Projects & Components
 	s.mux.HandleFunc("GET /api/projects", s.requireUser(s.handleListProjects))
@@ -75,6 +92,8 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/tasks/{id}/comments", s.requireUser(s.handleListTaskComments))
 	s.mux.HandleFunc("POST /api/tasks/{id}/comments", s.requireUser(s.handleCreateTaskComment))
+	s.mux.HandleFunc("GET /api/tasks/{id}/logs", s.requireUser(s.handleListTaskLogs))
+	s.mux.HandleFunc("POST /api/tasks/{id}/cancel", s.requireUser(s.handleCancelTask))
 
 	// Static PWA fallback
 	s.mux.HandleFunc("/", s.handleSPAFallback)

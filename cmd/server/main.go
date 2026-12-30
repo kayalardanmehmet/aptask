@@ -28,6 +28,10 @@ func main() {
 		}
 	}()
 
+	if err := st.MarkAllWorkersOffline(context.Background()); err != nil {
+		log.Printf("warning: failed to reset worker states on startup: %v", err)
+	}
+
 	apiServer := server.New(cfg, st)
 	if err := apiServer.BootstrapAdmin(context.Background()); err != nil {
 		log.Fatalf("failed to bootstrap admin user: %v", err)
@@ -42,6 +46,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	apiServer.Hub().StartWatchdog(ctx)
+
 	go func() {
 		log.Printf("aptask-server v%s listening on %s (db=%s)", protocol.Version, cfg.Addr, cfg.DBPath)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -51,6 +57,7 @@ func main() {
 
 	<-ctx.Done()
 	log.Println("shutting down aptask-server...")
+	apiServer.Shutdown()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

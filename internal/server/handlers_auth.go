@@ -232,5 +232,9 @@ func (s *Server) handleWorkerUpsertBinding(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "failed to save worker binding")
 		return
 	}
+	s.hub.AddWorkerComponent(worker.ID, binding.ComponentID)
+	if updated, err := s.store.GetWorkerByID(r.Context(), worker.ID); err == nil {
+		s.hub.BroadcastWorkerStatus(updated)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"binding": binding})
 }

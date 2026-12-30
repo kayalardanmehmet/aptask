@@ -80,6 +80,10 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create task")
 		return
 	}
+	s.hub.BroadcastClients(protocol.EventTaskUpdated, protocol.TaskUpdatedPayload{Task: task})
+	if task.Status == protocol.TaskStatusReady {
+		s.hub.NotifyTaskAvailable(task)
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{"task": task})
 }
 
@@ -127,7 +131,18 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		req.ClearAssignee = true
 	}
 
-	task, err := s.store.UpdateTask(r.Context(), r.PathValue("id"), store.UpdateTaskInput{
+	taskID := r.PathValue("id")
+	prev, err := s.store.GetTask(r.Context(), taskID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to load task")
+		return
+	}
+
+	task, err := s.store.UpdateTask(r.Context(), taskID, store.UpdateTaskInput{
 		Title:            req.Title,
 		Description:      req.Description,
 		ComponentID:      req.ComponentID,
@@ -144,6 +159,26 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update task")
 		return
 	}
+
+	s.hub.BroadcastClients(protocol.EventTaskUpdated, protocol.TaskUpdatedPayload{Task: task})
+	if task.Status == protocol.TaskStatusReady && prev.Status != protocol.TaskStatusReady {
+		s.hub.NotifyTaskAvailable(task)
+	}
+	if prev.Status == protocol.TaskStatusInProgress && task.Status == protocol.TaskStatusCancelled && task.ClaimedByWorkerID != nil {
+		s.hub.SendToWorker(*task.ClaimedByWorkerID, protocol.EventTaskCancel, protocol.TaskCancelPayload{
+			TaskID: task.ID,
+			Reason: "task cancelled",
+		})
+	}
+	if (task.Status == protocol.TaskStatusDone || task.Status == protocol.TaskStatusCancelled) && prev.Status != task.Status && task.ClaimedByWorkerID != nil {
+		s.hub.SendToWorker(*task.ClaimedByWorkerID, protocol.EventWorktreeCleanup, protocol.WorktreeCleanupPayload{
+			TaskID:      task.ID,
+			ComponentID: task.ComponentID,
+			BranchName:  task.BranchName,
+			Status:      task.Status,
+		})
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{"task": task})
 }
 
@@ -210,6 +245,16 @@ func (s *Server) handleCreateTaskComment(w http.ResponseWriter, r *http.Request)
 		}
 		writeError(w, http.StatusInternalServerError, "failed to create comment")
 		return
+	}
+
+	s.hub.BroadcastClients(protocol.EventCommentCreated, protocol.CommentCreatedPayload{
+		TaskID:  task.ID,
+		Comment: comment,
+		Task:    task,
+	})
+	if req.TriggersResume && task.Status == protocol.TaskStatusReady {
+		s.hub.BroadcastClients(protocol.EventTaskUpdated, protocol.TaskUpdatedPayload{Task: task})
+		s.hub.NotifyTaskAvailable(task)
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{

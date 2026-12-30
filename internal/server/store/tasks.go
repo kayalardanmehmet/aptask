@@ -455,3 +455,403 @@ func (s *Store) ListTaskRuns(ctx context.Context, taskID string) ([]protocol.Tas
 	}
 	return runs, rows.Err()
 }
+
+// ClaimNextTask atomically claims the highest-priority eligible 'ready' task for workerID.
+// If componentIDs is non-empty, only tasks belonging to those components (and bound to the worker) are eligible.
+func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs []string) (*protocol.ClaimTaskResponse, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	query := `
+		SELECT
+			t.id, t.seq_num, t.project_id, t.component_id, t.title, t.description,
+			t.status, t.priority, t.created_by, t.assigned_worker_id, t.claimed_by_worker_id,
+			t.branch_name, t.pr_url, t.ai_session_id, t.runner_type, t.result_summary, t.pending_question,
+			t.created_at, t.updated_at, t.started_at, t.completed_at,
+			wb.runner_type,
+			c.id, c.project_id, c.name, c.slug, c.repo_url, c.default_branch, c.created_at
+		FROM tasks t
+		JOIN worker_bindings wb ON wb.component_id = t.component_id AND wb.worker_id = ?
+		JOIN components c ON c.id = t.component_id
+		WHERE t.status = 'ready'
+		  AND (t.assigned_worker_id IS NULL OR t.assigned_worker_id = ?)
+		  AND (
+		      t.assigned_worker_id = ?
+		      OR t.claimed_by_worker_id IS NULL
+		      OR t.claimed_by_worker_id = ?
+		      OR t.ai_session_id = ''
+		  )
+	`
+	args := []any{workerID, workerID, workerID, workerID}
+
+	if len(componentIDs) > 0 {
+		placeholders := make([]string, len(componentIDs))
+		for i, cid := range componentIDs {
+			placeholders[i] = "?"
+			args = append(args, cid)
+		}
+		query += " AND t.component_id IN (" + strings.Join(placeholders, ",") + ")"
+	}
+
+	query += `
+		ORDER BY
+			CASE t.priority
+				WHEN 'urgent' THEN 1
+				WHEN 'high'   THEN 2
+				WHEN 'normal' THEN 3
+				ELSE 4
+			END ASC,
+			t.created_at ASC
+		LIMIT 1
+	`
+
+	var t protocol.Task
+	var status, priority string
+	var assignedWorker, claimedWorker sql.NullString
+	var startedAt, completedAt sql.NullTime
+	var boundRunner string
+	var comp protocol.Component
+
+	err = tx.QueryRowContext(ctx, query, args...).Scan(
+		&t.ID, &t.SeqNum, &t.ProjectID, &t.ComponentID, &t.Title, &t.Description,
+		&status, &priority, &t.CreatedBy, &assignedWorker, &claimedWorker,
+		&t.BranchName, &t.PRURL, &t.AISessionID, &t.RunnerType, &t.ResultSummary, &t.PendingQuestion,
+		&t.CreatedAt, &t.UpdatedAt, &startedAt, &completedAt,
+		&boundRunner,
+		&comp.ID, &comp.ProjectID, &comp.Name, &comp.Slug, &comp.RepoURL, &comp.DefaultBranch, &comp.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &protocol.ClaimTaskResponse{Claimed: false}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	t.Priority = protocol.TaskPriority(priority)
+	if assignedWorker.Valid {
+		v := assignedWorker.String
+		t.AssignedWorkerID = &v
+	}
+	t.Status = protocol.TaskStatusInProgress
+	wID := workerID
+	t.ClaimedByWorkerID = &wID
+	t.RunnerType = boundRunner
+	t.CreatedAt = t.CreatedAt.UTC()
+	t.UpdatedAt = now
+	if startedAt.Valid {
+		st := startedAt.Time.UTC()
+		t.StartedAt = &st
+	} else {
+		t.StartedAt = &now
+	}
+	t.CompletedAt = parseNullTime(completedAt)
+	comp.CreatedAt = comp.CreatedAt.UTC()
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE tasks
+		SET status = 'in_progress',
+		    claimed_by_worker_id = ?,
+		    runner_type = ?,
+		    started_at = COALESCE(started_at, ?),
+		    updated_at = ?
+		WHERE id = ? AND status = 'ready'
+	`, workerID, boundRunner, now, now, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if affected == 0 {
+		return &protocol.ClaimTaskResponse{Claimed: false}, nil
+	}
+
+	run := protocol.TaskRun{
+		ID:          NewID("run"),
+		TaskID:      t.ID,
+		WorkerID:    workerID,
+		RunnerType:  protocol.RunnerType(boundRunner),
+		AISessionID: t.AISessionID,
+		Status:      "running",
+		StartedAt:   now,
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO task_runs (id, task_id, worker_id, runner_type, ai_session_id, status, started_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, run.ID, run.TaskID, run.WorkerID, string(run.RunnerType), run.AISessionID, run.Status, run.StartedAt)
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = tx.ExecContext(ctx, `UPDATE workers SET status = 'busy', last_seen_at = ? WHERE id = ?`, now, workerID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	comments, err := s.ListTaskComments(ctx, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	attachments, err := s.ListTaskAttachments(ctx, t.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &protocol.ClaimTaskResponse{
+		Claimed:     true,
+		Task:        &t,
+		Component:   &comp,
+		Run:         &run,
+		Comments:    comments,
+		Attachments: attachments,
+	}, nil
+}
+
+// UpdateTaskByWorker lets the claiming worker record branch/session/status/run results.
+func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string, req protocol.WorkerTaskUpdateRequest) (protocol.Task, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return protocol.Task{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	t, err := scanTask(tx.QueryRowContext(ctx, "SELECT "+taskSelectColumns+" FROM tasks WHERE id = ?", taskID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.Task{}, ErrNotFound
+	}
+	if err != nil {
+		return protocol.Task{}, err
+	}
+	if t.ClaimedByWorkerID == nil || *t.ClaimedByWorkerID != workerID {
+		return protocol.Task{}, ErrConflict
+	}
+
+	now := time.Now().UTC()
+	if req.BranchName != nil {
+		t.BranchName = strings.TrimSpace(*req.BranchName)
+	}
+	if req.PRURL != nil {
+		t.PRURL = strings.TrimSpace(*req.PRURL)
+	}
+	if req.AISessionID != nil {
+		t.AISessionID = strings.TrimSpace(*req.AISessionID)
+	}
+	if req.ResultSummary != nil {
+		t.ResultSummary = strings.TrimSpace(*req.ResultSummary)
+	}
+	if req.PendingQuestion != nil {
+		t.PendingQuestion = strings.TrimSpace(*req.PendingQuestion)
+	}
+	if req.Status != nil {
+		t.Status = *req.Status
+		if t.Status == protocol.TaskStatusDone || t.Status == protocol.TaskStatusCancelled {
+			t.CompletedAt = &now
+		}
+	}
+	t.UpdatedAt = now
+
+	_, err = tx.ExecContext(ctx, `
+		UPDATE tasks SET
+			branch_name = ?, pr_url = ?, ai_session_id = ?, status = ?,
+			result_summary = ?, pending_question = ?, updated_at = ?, completed_at = ?
+		WHERE id = ?
+	`, t.BranchName, t.PRURL, t.AISessionID, string(t.Status), t.ResultSummary, t.PendingQuestion, t.UpdatedAt, t.CompletedAt, t.ID)
+	if err != nil {
+		return protocol.Task{}, err
+	}
+
+	if req.RunID != "" {
+		runStatus := strings.TrimSpace(req.RunStatus)
+		if runStatus == "" && req.Status != nil {
+			switch *req.Status {
+			case protocol.TaskStatusInReview, protocol.TaskStatusDone:
+				runStatus = "completed"
+			case protocol.TaskStatusNeedsInput:
+				runStatus = "needs_input"
+			case protocol.TaskStatusFailed:
+				runStatus = "failed"
+			case protocol.TaskStatusCancelled:
+				runStatus = "cancelled"
+			}
+		}
+		var finishedAt *time.Time
+		if runStatus != "" && runStatus != "running" {
+			finishedAt = &now
+		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE task_runs
+			SET ai_session_id = CASE WHEN ? != '' THEN ? ELSE ai_session_id END,
+			    status = CASE WHEN ? != '' THEN ? ELSE status END,
+			    exit_code = COALESCE(?, exit_code),
+			    finished_at = COALESCE(?, finished_at)
+			WHERE id = ? AND task_id = ? AND worker_id = ?
+		`, t.AISessionID, t.AISessionID, runStatus, runStatus, req.ExitCode, finishedAt, req.RunID, t.ID, workerID)
+		if err != nil {
+			return protocol.Task{}, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return protocol.Task{}, err
+	}
+	return t, nil
+}
+
+// StopInProgressTask transitions an actively running task to 'failed' (preserving worktree/session)
+// and marks any running task_runs row as 'cancelled'.
+func (s *Store) StopInProgressTask(ctx context.Context, taskID string) (protocol.Task, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return protocol.Task{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	t, err := scanTask(tx.QueryRowContext(ctx, "SELECT "+taskSelectColumns+" FROM tasks WHERE id = ?", taskID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.Task{}, ErrNotFound
+	}
+	if err != nil {
+		return protocol.Task{}, err
+	}
+	if t.Status != protocol.TaskStatusInProgress {
+		return protocol.Task{}, ErrConflict
+	}
+
+	now := time.Now().UTC()
+	t.Status = protocol.TaskStatusFailed
+	t.UpdatedAt = now
+
+	_, err = tx.ExecContext(ctx, `UPDATE tasks SET status = 'failed', updated_at = ? WHERE id = ?`, now, taskID)
+	if err != nil {
+		return protocol.Task{}, err
+	}
+	_, err = tx.ExecContext(ctx, `
+		UPDATE task_runs SET status = 'cancelled', finished_at = ?
+		WHERE task_id = ? AND status = 'running'
+	`, now, taskID)
+	if err != nil {
+		return protocol.Task{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return protocol.Task{}, err
+	}
+	return t, nil
+}
+
+// AppendTaskLogs persists a batch of streamed log lines for a task run.
+func (s *Store) AppendTaskLogs(ctx context.Context, runID, taskID string, entries []protocol.TaskLogEntry) ([]protocol.TaskLog, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	logs := make([]protocol.TaskLog, 0, len(entries))
+	for _, e := range entries {
+		stream := strings.TrimSpace(e.Stream)
+		if stream == "" {
+			stream = "step"
+		}
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO task_logs (run_id, task_id, stream, content, created_at)
+			VALUES (?, ?, ?, ?, ?)
+		`, runID, taskID, stream, e.Content, now)
+		if err != nil {
+			if isForeignKeyErr(err) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return nil, err
+		}
+		logs = append(logs, protocol.TaskLog{
+			ID:        id,
+			RunID:     runID,
+			TaskID:    taskID,
+			Stream:    stream,
+			Content:   e.Content,
+			CreatedAt: now,
+		})
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return logs, nil
+}
+
+// ListTaskLogs returns stored log entries for a task ordered ascending by ID.
+func (s *Store) ListTaskLogs(ctx context.Context, taskID string, afterID int64, limit int) ([]protocol.TaskLog, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	if limit > 2000 {
+		limit = 2000
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, run_id, task_id, stream, content, created_at
+		FROM task_logs
+		WHERE task_id = ? AND id > ?
+		ORDER BY id ASC
+		LIMIT ?
+	`, taskID, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	logs := make([]protocol.TaskLog, 0)
+	for rows.Next() {
+		var l protocol.TaskLog
+		if err := rows.Scan(&l.ID, &l.RunID, &l.TaskID, &l.Stream, &l.Content, &l.CreatedAt); err != nil {
+			return nil, err
+		}
+		l.CreatedAt = l.CreatedAt.UTC()
+		logs = append(logs, l)
+	}
+	return logs, rows.Err()
+}
+
+// ListWorkerCleanupTasks returns done/cancelled tasks previously claimed by workerID
+// so the worker can prune local git worktrees even if it was offline during completion.
+func (s *Store) ListWorkerCleanupTasks(ctx context.Context, workerID string) ([]protocol.CleanupTaskItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, component_id, branch_name, status
+		FROM tasks
+		WHERE claimed_by_worker_id = ?
+		  AND status IN ('done', 'cancelled')
+		ORDER BY updated_at DESC
+	`, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]protocol.CleanupTaskItem, 0)
+	for rows.Next() {
+		var item protocol.CleanupTaskItem
+		var st string
+		if err := rows.Scan(&item.TaskID, &item.ComponentID, &item.BranchName, &st); err != nil {
+			return nil, err
+		}
+		item.Status = protocol.TaskStatus(st)
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}

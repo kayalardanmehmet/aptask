@@ -21,11 +21,11 @@ Development is structured into 6 incremental, end-to-end verifiable phases.
 
 ---
 
-## Phase 2: WebSocket Hub, CLI Daemon Core & Git Worktree Manager
-- [ ] Real-time WebSocket Hub (`/api/ws/worker` and `/api/ws/client`)
-- [ ] Worker online/busy presence, heartbeat tracking, and atomic task claiming (`POST /api/worker/tasks/claim`)
-- [ ] CLI configuration store (`~/.config/aptask/config.json`), `aptask login`, and interactive `aptask init`
-- [ ] `git worktree` lifecycle manager: branch creation, `copy_files`, `setup_command`, and automatic cleanup on `Done` / `Cancelled`
+## Phase 2: WebSocket Hub, CLI Daemon Core & Git Worktree Manager ✅
+- [x] Real-time WebSocket Hub (`/api/ws/worker` and `/api/ws/client`)
+- [x] Worker online/busy presence, heartbeat tracking, and atomic task claiming (`POST /api/worker/tasks/claim`)
+- [x] CLI configuration store (`~/.config/aptask/config.json`), `aptask login`, and interactive `aptask init`
+- [x] `git worktree` lifecycle manager: branch creation, `copy_files`, `setup_command`, and automatic cleanup on `Done` / `Cancelled`
 
 ---
 
