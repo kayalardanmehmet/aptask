@@ -25,6 +25,7 @@ builds:
       - -X aptask/internal/protocol.Version={{.Version}}
       - -X aptask/internal/protocol.Commit={{.Commit}}
       - -X aptask/internal/protocol.BuildDate={{.Date}}
+      - -X aptask/internal/protocol.ReleaseRepo={{ .Env.GITHUB_REPOSITORY }}
 
   - id: aptask-server
     main: ./cmd/server
@@ -43,6 +44,7 @@ builds:
       - -X aptask/internal/protocol.Version={{.Version}}
       - -X aptask/internal/protocol.Commit={{.Commit}}
       - -X aptask/internal/protocol.BuildDate={{.Date}}
+      - -X aptask/internal/protocol.ReleaseRepo={{ .Env.GITHUB_REPOSITORY }}
 
 archives:
   - id: cli

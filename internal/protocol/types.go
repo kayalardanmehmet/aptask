@@ -2,19 +2,21 @@ package protocol
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
 // Build metadata injected at compile time via -ldflags.
 var (
-	Version   = "0.1.0"
-	Commit    = "none"
-	BuildDate = "unknown"
+	Version     = "0.1.0"
+	Commit      = "none"
+	BuildDate   = "unknown"
+	ReleaseRepo = "" // Injected at build time (e.g. "owner/repo") for self-updates; never hardcoded.
 )
 
 // BuildInfo returns a concise human-readable version string including commit/date when set.
 func BuildInfo() string {
-	info := "v" + Version
+	info := "v" + strings.TrimPrefix(strings.TrimSpace(Version), "v")
 	if Commit != "" && Commit != "none" {
 		short := Commit
 		if len(short) > 7 {

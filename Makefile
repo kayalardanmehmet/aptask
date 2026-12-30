@@ -1,13 +1,15 @@
 .PHONY: all build build-server build-cli build-web test dev-server dev-web install-cli docker-build release-snapshot clean
 
-BINARY_DIR := bin
-VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "0.1.0")
-COMMIT     ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
-BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
-LDFLAGS    := -s -w \
+BINARY_DIR   := bin
+VERSION      ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "0.1.0")
+COMMIT       ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
+BUILD_DATE   ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
+RELEASE_REPO ?= $(shell git remote get-url origin 2>/dev/null | sed -E 's|^git@github\.com:||; s|^https?://github\.com/||; s|\.git$$||')
+LDFLAGS      := -s -w \
 	-X aptask/internal/protocol.Version=$(VERSION) \
 	-X aptask/internal/protocol.Commit=$(COMMIT) \
-	-X aptask/internal/protocol.BuildDate=$(BUILD_DATE)
+	-X aptask/internal/protocol.BuildDate=$(BUILD_DATE) \
+	-X aptask/internal/protocol.ReleaseRepo=$(RELEASE_REPO)
 
 all: build-web build-server build-cli
 

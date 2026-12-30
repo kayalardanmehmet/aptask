@@ -21,6 +21,7 @@ import (
 	"aptask/internal/cli/daemon"
 	"aptask/internal/cli/runner"
 	"aptask/internal/cli/service"
+	"aptask/internal/cli/update"
 	"aptask/internal/cli/worktree"
 	"aptask/internal/protocol"
 )
@@ -745,6 +746,72 @@ Subcommands:
   status      Show background service installation and runtime status
   logs        Show daemon logs (-n <lines>, -f/--follow)
 `)
+}
+
+// RunUpdate checks GitHub Releases and atomically replaces the current aptask CLI binary.
+func RunUpdate(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	checkOnly := fs.Bool("check", false, "check if a newer version is available without installing")
+	targetVersion := fs.String("version", "", "install a specific version tag (e.g. v0.1.2)")
+	repoFlag := fs.String("repo", "", "GitHub repository in owner/name format (overrides APTASK_RELEASE_REPO)")
+	force := fs.Bool("force", false, "reinstall even if already on the target version")
+	noRestart := fs.Bool("no-restart", false, "do not restart the background OS service after updating")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	repo := update.ResolveRepo(*repoFlag, os.Getenv("APTASK_RELEASE_REPO"), protocol.ReleaseRepo)
+	if repo == "" {
+		return errors.New("release repository is not configured in this build — pass --repo <owner/repo> or set APTASK_RELEASE_REPO")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	res, err := update.Run(ctx, update.Options{
+		CurrentVersion:   protocol.Version,
+		RequestedVersion: *targetVersion,
+		Repo:             repo,
+		CheckOnly:        *checkOnly,
+		Force:            *force,
+	})
+	if err != nil {
+		return err
+	}
+
+	if *checkOnly {
+		if res.UpdateAvailable {
+			fmt.Fprintf(stdout, "Update available: v%s -> v%s (%s)\n", res.CurrentVersion, res.TargetVersion, res.Repo)
+			fmt.Fprintln(stdout, "Run 'aptask update' to install.")
+		} else {
+			fmt.Fprintf(stdout, "aptask is already up to date (v%s).\n", res.CurrentVersion)
+		}
+		return nil
+	}
+
+	if !res.Updated {
+		fmt.Fprintf(stdout, "aptask is already up to date (v%s). Use --force to reinstall.\n", res.CurrentVersion)
+		return nil
+	}
+
+	fmt.Fprintf(stdout, "Updated aptask: v%s -> v%s (%s)\n", res.CurrentVersion, res.TargetVersion, res.ExecPath)
+
+	if !*noRestart {
+		if opts, err := service.ResolveDefaultOptions(); err == nil {
+			if mgr, err := service.New(opts); err == nil {
+				if st, err := mgr.Status(ctx); err == nil && st.Installed && st.Running {
+					fmt.Fprintln(stdout, "Restarting background aptask service...")
+					if err := mgr.Restart(ctx); err != nil {
+						fmt.Fprintf(stderr, "warning: failed to restart background service: %v (run 'aptask service restart' manually)\n", err)
+					} else {
+						fmt.Fprintln(stdout, "Background aptask service restarted.")
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func promptString(r *bufio.Reader, w io.Writer, label, defaultVal string) string {

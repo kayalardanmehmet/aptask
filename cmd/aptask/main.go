@@ -37,6 +37,8 @@ func main() {
 		err = cli.RunAttach(args, os.Stdin, os.Stdout, os.Stderr)
 	case "service":
 		err = cli.RunService(args, os.Stdout, os.Stderr)
+	case "update", "upgrade":
+		err = cli.RunUpdate(args, os.Stdout, os.Stderr)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", cmd)
 		printUsage()
@@ -63,6 +65,7 @@ Commands:
   cleanup    Remove local worktrees for completed or cancelled tasks
   attach     Resume a task's AI session interactively in its git worktree
   service    Manage background OS service — launchd / systemd
+  update     Update the aptask CLI binary from GitHub Releases (alias: upgrade)
   version    Print CLI version
 `, protocol.Version)
 }

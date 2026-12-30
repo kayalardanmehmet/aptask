@@ -141,6 +141,15 @@ Download the `tar.gz` archive matching your OS/architecture from the [Releases](
 make install-cli
 ```
 
+### Updating the CLI
+
+Once installed from a release build, update `aptask` in place (with SHA256 verification and automatic background service restart if running):
+
+```bash
+aptask update          # or: aptask upgrade
+aptask update --check  # check without installing
+```
+
 ### Workstation Onboarding
 
 1. Mint a worker token in the `aptask` Web UI under **Workers -> New Worker**.
