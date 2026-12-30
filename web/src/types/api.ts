@@ -164,12 +164,39 @@ export interface TaskLogAppendedEventPayload {
   logs: TaskLog[];
 }
 
+export interface AttachmentCreatedEventPayload {
+  task_id: string;
+  attachment: TaskAttachment;
+}
+
+export interface AttachmentDeletedEventPayload {
+  task_id: string;
+  attachment_id: string;
+}
+
+export interface PushSubscriptionItem {
+  id: string;
+  user_id: string;
+  endpoint: string;
+  user_agent: string;
+  created_at: string;
+}
+
+export interface PushDispatchReport {
+  attempted: number;
+  sent: number;
+  removed: number;
+  failed: number;
+}
+
 export interface WSEnvelope<T = unknown> {
   type:
     | 'task.updated'
     | 'comment.created'
     | 'task.log_appended'
     | 'worker.status_changed'
+    | 'attachment.created'
+    | 'attachment.deleted'
     | string;
   timestamp: string;
   payload?: T;

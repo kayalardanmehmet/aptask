@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react';
 import {
   AlertCircle,
   ArrowDown,
@@ -8,6 +8,7 @@ import {
   GitBranch,
   HelpCircle,
   MessageSquare,
+  Paperclip,
   Play,
   RotateCcw,
   Send,
@@ -19,7 +20,13 @@ import {
 import * as api from '../lib/api';
 import { formatDateTime, formatRelativeTime, formatTimeShort, useI18n } from '../i18n';
 import { useAppStore } from '../store/AppStore';
-import type { Project, TaskPriority, TaskStatus } from '../types/api';
+import type { Project, TaskAttachment, TaskPriority, TaskStatus } from '../types/api';
+import { AttachmentGallery } from './ui/AttachmentGallery';
+import {
+  AttachmentPicker,
+  extractFilesFromClipboard,
+  MAX_ATTACHMENT_BYTES,
+} from './ui/AttachmentPicker';
 import { ComponentTag, RunnerBadge, StatusBadge } from './ui/Badges';
 import { ConfirmInline } from './ui/ConfirmInline';
 import { CopyButton } from './ui/CopyButton';
@@ -70,7 +77,9 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
   const [stopping, setStopping] = useState(false);
 
   const [commentBody, setCommentBody] = useState('');
+  const [commentFiles, setCommentFiles] = useState<File[]>([]);
   const [postingComment, setPostingComment] = useState(false);
+  const [uploadingTaskFiles, setUploadingTaskFiles] = useState(false);
   const commentBoxRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [logFilter, setLogFilter] = useState<LogStreamFilter>('all');
@@ -80,13 +89,31 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
 
   const task = openTaskDetail?.task ?? null;
   const comments = openTaskDetail?.comments ?? [];
+  const attachments = openTaskDetail?.attachments ?? [];
   const runs = openTaskDetail?.runs ?? [];
+
+  const taskAttachments = useMemo(
+    () => attachments.filter((a) => !a.comment_id),
+    [attachments]
+  );
+
+  const attachmentsByComment = useMemo(() => {
+    const m = new Map<string, TaskAttachment[]>();
+    for (const att of attachments) {
+      if (!att.comment_id) continue;
+      const list = m.get(att.comment_id);
+      if (list) list.push(att);
+      else m.set(att.comment_id, [att]);
+    }
+    return m;
+  }, [attachments]);
 
   // Reset local editor states when switching tasks.
   useEffect(() => {
     setEditingTitle(false);
     setEditingDesc(false);
     setCommentBody('');
+    setCommentFiles([]);
     setLogFilter('all');
     setStickToBottom(true);
     setActiveTab('overview');
@@ -170,15 +197,62 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
     }
   };
 
+  const handleUploadTaskFiles = async (files: File[]) => {
+    if (!task || files.length === 0) return;
+    setUploadingTaskFiles(true);
+    try {
+      const uploaded = await api.uploadTaskAttachments(task.id, files);
+      await refreshOpenTask();
+      pushToast(t('attachmentUploadedToast', { count: uploaded.length }), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : t('unknownError'), 'error');
+    } finally {
+      setUploadingTaskFiles(false);
+    }
+  };
+
+  const handleDeleteAttachment = async (att: TaskAttachment) => {
+    try {
+      await api.deleteAttachment(att.id);
+      await refreshOpenTask();
+      pushToast(t('attachmentDeletedToast'), 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : t('unknownError'), 'error');
+    }
+  };
+
+  const handleCommentPaste = (e: ClipboardEvent) => {
+    const pasted = extractFilesFromClipboard(e);
+    if (pasted.length === 0) return;
+    const valid: File[] = [];
+    for (const f of pasted) {
+      if (f.size > MAX_ATTACHMENT_BYTES) {
+        pushToast(t('attachmentTooLarge', { name: f.name }), 'error');
+        continue;
+      }
+      if (f.size > 0) valid.push(f);
+    }
+    if (valid.length > 0) {
+      setCommentFiles((prev) => [...prev, ...valid]);
+    }
+  };
+
   const handlePostComment = async (triggersResume: boolean) => {
-    if (!task || !commentBody.trim()) return;
+    if (!task || (!commentBody.trim() && commentFiles.length === 0)) return;
     setPostingComment(true);
     try {
+      let attachmentIds: string[] | undefined;
+      if (commentFiles.length > 0) {
+        const uploaded = await api.uploadTaskAttachments(task.id, commentFiles);
+        attachmentIds = uploaded.map((a) => a.id);
+      }
       const res = await api.createTaskComment(task.id, {
         body: commentBody.trim(),
         triggers_resume: triggersResume,
+        attachment_ids: attachmentIds,
       });
       setCommentBody('');
+      setCommentFiles([]);
       upsertTaskLocal(res.task);
       await refreshOpenTask();
       pushToast(
@@ -832,6 +906,52 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                     )}
                   </section>
 
+                  {/* Task Attachments */}
+                  <section
+                    className="pt-4 border-t space-y-3"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                    onPaste={(e) => {
+                      const pasted = extractFilesFromClipboard(e);
+                      if (pasted.length > 0 && !uploadingTaskFiles) {
+                        handleUploadTaskFiles(pasted);
+                      }
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3
+                        className="text-xs font-semibold inline-flex items-center gap-1.5"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <Paperclip className="w-3.5 h-3.5" />
+                        <span>
+                          {t('attachmentsHeading')} ({taskAttachments.length})
+                        </span>
+                      </h3>
+                      {uploadingTaskFiles && (
+                        <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                          {t('uploadingAttachments')}
+                        </span>
+                      )}
+                    </div>
+
+                    {taskAttachments.length > 0 && (
+                      <AttachmentGallery
+                        attachments={taskAttachments}
+                        onDelete={handleDeleteAttachment}
+                      />
+                    )}
+
+                    <AttachmentPicker
+                      files={[]}
+                      onChange={(added) => {
+                        if (added.length > 0) handleUploadTaskFiles(added);
+                      }}
+                      onError={(msg) => pushToast(msg, 'error')}
+                      compact
+                      disabled={uploadingTaskFiles}
+                    />
+                  </section>
+
                   {/* Discussion & Comments */}
                   <section className="pt-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
                     <h3 className="text-xs font-semibold mb-3" style={{ color: 'var(--text-secondary)' }}>
@@ -900,7 +1020,16 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                                   {formatRelativeTime(comment.created_at, locale)}
                                 </span>
                               </div>
-                              <Markdown content={comment.body} />
+                              {comment.body && <Markdown content={comment.body} />}
+                              {(attachmentsByComment.get(comment.id)?.length ?? 0) > 0 && (
+                                <div className={comment.body ? 'mt-2.5' : ''}>
+                                  <AttachmentGallery
+                                    attachments={attachmentsByComment.get(comment.id) ?? []}
+                                    onDelete={handleDeleteAttachment}
+                                    compact
+                                  />
+                                </div>
+                              )}
                             </div>
                           );
                         })}
@@ -914,6 +1043,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                         backgroundColor: 'var(--bg-subtle)',
                         borderColor: 'var(--border-subtle)',
                       }}
+                      onPaste={handleCommentPaste}
                     >
                       <textarea
                         ref={commentBoxRef}
@@ -926,7 +1056,12 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                             : t('commentPlaceholderDefault')
                         }
                         onKeyDown={(e) => {
-                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && commentBody.trim() && !postingComment) {
+                          if (
+                            (e.metaKey || e.ctrlKey) &&
+                            e.key === 'Enter' &&
+                            (commentBody.trim() || commentFiles.length > 0) &&
+                            !postingComment
+                          ) {
                             e.preventDefault();
                             handlePostComment(canResumeViaComment);
                           }
@@ -939,12 +1074,20 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                         }}
                       />
 
+                      <AttachmentPicker
+                        compact
+                        files={commentFiles}
+                        onChange={setCommentFiles}
+                        onError={(msg) => pushToast(msg, 'error')}
+                        disabled={postingComment}
+                      />
+
                       <div className="flex flex-wrap items-center justify-end gap-2">
                         {canResumeViaComment ? (
                           <>
                             <button
                               type="button"
-                              disabled={postingComment || !commentBody.trim()}
+                              disabled={postingComment || (!commentBody.trim() && commentFiles.length === 0)}
                               onClick={() => handlePostComment(false)}
                               className="rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
                               style={{
@@ -957,7 +1100,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                             </button>
                             <button
                               type="button"
-                              disabled={postingComment || !commentBody.trim()}
+                              disabled={postingComment || (!commentBody.trim() && commentFiles.length === 0)}
                               onClick={() => handlePostComment(true)}
                               className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-50"
                               style={{
@@ -978,7 +1121,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                         ) : (
                           <button
                             type="button"
-                            disabled={postingComment || !commentBody.trim()}
+                            disabled={postingComment || (!commentBody.trim() && commentFiles.length === 0)}
                             onClick={() => handlePostComment(false)}
                             className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-50"
                             style={{

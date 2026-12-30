@@ -1,7 +1,7 @@
 # Development Progress — aptask
 
 ## Current Status
-- **Active Phase:** Phase 5 — Attachments (`local` + `S3/R2`) & Web Push Notifications (Ready to Start)
+- **Active Phase:** Phase 6 — Production Docker Packaging, Releases & End-to-End Verification (Ready to Start)
 - **Last Updated:** 2026-12-30
 
 ## Phase Summary
@@ -12,8 +12,8 @@
 | Phase 2 | WebSocket Hub, CLI Daemon Core & Git Worktree Manager | ✅ Completed |
 | Phase 3 | `agy` & `claude` Adapters, PR Automation & OS Service | ✅ Completed |
 | Phase 4 | Web & Mobile PWA Interface (Multi-Language) | ✅ Completed |
-| Phase 5 | Attachments (`local` + `S3/R2`) & Web Push Notifications | 🔜 Next |
-| Phase 6 | Production Docker Packaging, Releases & E2E Verification | ⏳ Pending |
+| Phase 5 | Attachments (`local` + `S3/R2`) & Web Push Notifications | ✅ Completed |
+| Phase 6 | Production Docker Packaging, Releases & E2E Verification | 🔜 Next |
 
 ---
 
@@ -49,14 +49,25 @@
 
 ---
 
-## Next Up (Phase 5)
-1. Pluggable attachment storage backend (`local` `/data/uploads` driver + `s3` Cloudflare R2 / AWS S3 driver)
-2. Mobile gallery/camera upload and desktop clipboard image paste in task creation & comments
-3. CLI attachment sync into `.aptask/attachments/` inside active worktrees and VAPID Web Push notifications
+## Completed in Phase 5
+- [x] Pluggable attachment storage backend (`internal/server/storage`): zero-config `local` filesystem driver (`APTASK_UPLOADS_DIR`, atomic writes, path-traversal protection) and pure-Go AWS SigV4 `s3` driver (Cloudflare R2, AWS S3, MinIO)
+- [x] Attachment REST API & lifecycle (`POST /api/tasks/{id}/attachments`, `GET /api/attachments/{id}`, `DELETE /api/attachments/{id}`, worker-authenticated `GET /api/worker/attachments/{id}`), MIME sniffing with active HTML/SVG blocking, 20 MiB configurable limit, cascading storage cleanup on task/component/project deletion, atomic comment `attachment_ids` linking, and real-time `attachment.created`/`attachment.deleted` WebSocket events
+- [x] VAPID Web Push service (`internal/server/push`, `002_server_settings.sql` migration): auto-generated persistent VAPID keys (overridable via `VAPID_*` env vars), subscription management endpoints + one-click test push, async status-transition dispatch for `needs_input`, `in_review`, and `failed` with deep-link URLs (`/projects/<id>?task=<id>`), and automatic `404`/`410` stale endpoint pruning
+- [x] CLI attachment sync (`internal/cli/worktree/attachments.go`, `client.DownloadAttachment`, `daemon/executor.go`, `runner/prompt.go`): idempotent, git-excluded sync into `.aptask/attachments/` with stale pruning and multimodal prompt path injection
+- [x] Web & Mobile PWA attachment UX (`AttachmentPicker`, `AttachmentGallery` + fullscreen `ImageLightbox`, `PushToggle`, enhanced `sw.js`): desktop clipboard screenshot paste (`Cmd/Ctrl+V`), drag-and-drop, mobile gallery & camera capture, race-free attachment upload flows for task creation & comment resume, and full 4-language (`en`/`tr`/`de`/`es`) localization
+- [x] Full race-enabled unit & end-to-end test coverage (`storage_test.go`, `push_test.go`, `attachments_push_test.go`, `attachments_test.go`, `attachments_e2e_test.go`), TypeScript + Vite build, and macOS/Linux cross-compilation verification
+
+---
+
+## Next Up (Phase 6)
+1. Production multi-stage `Dockerfile` and `docker-compose.yml` (`default` zero-config + `backup` Litestream profile)
+2. Cross-platform CLI release automation (GoReleaser / GitHub Releases for macOS & Linux)
+3. End-to-end verification across real repositories with `agy` and `claude`
 
 ---
 
 ## Session Changelog
+- **2026-12-30 (Phase 5):** Implemented pluggable `local` + pure-Go SigV4 `s3` (Cloudflare R2/S3/MinIO) attachment storage, secure attachment REST APIs with cascading storage cleanup, VAPID Web Push key persistence & async notification dispatcher (`needs_input`/`in_review`/`failed`), CLI `.aptask/attachments/` worktree sync & prompt injection, and PWA clipboard paste / gallery / camera / Lightbox / Web Push controls across all 4 locales (`en`/`tr`/`de`/`es`), verified with `go vet`, `go test -race`, `npm run build`, and Linux cross-compilation.
 - **2026-12-30 (Phase 4):** Built the complete multi-language (`en`/`tr`/`de`/`es`) React + TypeScript + Tailwind v4 PWA with Light/Dark Calm Stone & Petrol OKLCH theming, live WebSocket synchronization, Kanban & Mobile List boards, Task Detail drawer with streaming logs and Resume/Stop flows, Workers/Settings/Team management, and verified visually across Desktop & Mobile with Impeccable (`0 anti-patterns`, `0 contrast advisories`).
 - **2026-12-30 (Phase 3):** Implemented unified AI CLI `Runner` framework with process-group isolation and guardrails, `agy` & `claude` `stream-json` adapters, automated Git commit/push and 3-tier GitHub PR creation, `RunnerExecutor` daemon wiring, interactive `aptask attach`, and macOS `launchd` / Linux `systemd` background service management with race-tested end-to-end coverage.
 - **2026-12-30 (Phase 2):** Implemented real-time WebSocket Hub, worker heartbeat/presence watchdog, atomic task claiming with resume affinity, CLI config/client/commands (`login`, `init`, `daemon`, `status`, `cleanup`), Git Worktree manager, and CLI daemon core with full race-tested end-to-end coverage.

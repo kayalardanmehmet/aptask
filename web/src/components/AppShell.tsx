@@ -17,6 +17,7 @@ import { useTheme } from '../theme';
 import { useRoute, type NavSection } from '../lib/router';
 import { useAppStore } from '../store/AppStore';
 import { BrandMark } from './ui/Badges';
+import { PushToggle } from './ui/PushToggle';
 import { BoardView } from './BoardView';
 import { CreateProjectModal } from './CreateProjectModal';
 import { CreateTaskModal } from './CreateTaskModal';
@@ -301,20 +302,23 @@ export function AppShell() {
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={cycleTheme}
-              title={themeLabel}
-              aria-label={themeLabel}
-              className="inline-flex items-center justify-center w-7 h-7 rounded-lg border transition-colors"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              {themeIcon}
-            </button>
+            <div className="flex items-center gap-1">
+              <PushToggle variant="popover" />
+              <button
+                type="button"
+                onClick={cycleTheme}
+                title={themeLabel}
+                aria-label={themeLabel}
+                className="inline-flex items-center justify-center w-7 h-7 rounded-lg border transition-colors"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {themeIcon}
+              </button>
+            </div>
           </div>
 
           {user && (
@@ -461,6 +465,8 @@ export function AppShell() {
               <span>{themeLabel}</span>
             </button>
           </div>
+
+          <PushToggle variant="inline" />
 
           {user && (
             <div

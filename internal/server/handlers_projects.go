@@ -108,7 +108,9 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.DeleteProject(r.Context(), r.PathValue("id")); err != nil {
+	projectID := r.PathValue("id")
+	keys, _ := s.store.ListAttachmentKeysByProject(r.Context(), projectID)
+	if err := s.store.DeleteProject(r.Context(), projectID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "project not found")
 			return
@@ -116,6 +118,7 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete project")
 		return
 	}
+	s.deleteStorageKeysAsync(keys)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -200,7 +203,9 @@ func (s *Server) handleUpdateComponent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteComponent(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.DeleteComponent(r.Context(), r.PathValue("id")); err != nil {
+	compID := r.PathValue("id")
+	keys, _ := s.store.ListAttachmentKeysByComponent(r.Context(), compID)
+	if err := s.store.DeleteComponent(r.Context(), compID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "component not found")
 			return
@@ -208,5 +213,6 @@ func (s *Server) handleDeleteComponent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete component")
 		return
 	}
+	s.deleteStorageKeysAsync(keys)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

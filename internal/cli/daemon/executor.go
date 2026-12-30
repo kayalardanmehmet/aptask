@@ -82,16 +82,32 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 	}
 	_ = worktree.SaveSessionMetadata(ec.WorktreePath, sessionMeta)
 
+	var attachmentPaths []string
+	if len(ec.Attachments) > 0 {
+		var dl worktree.AttachmentDownloader
+		if e.Client != nil {
+			dl = e.Client.DownloadAttachment
+		}
+		synced, syncErr := worktree.SyncAttachments(ctx, ec.WorktreePath, ec.Attachments, dl, ec.Log)
+		if syncErr != nil {
+			ec.Log("stderr", fmt.Sprintf("warning: attachment sync error: %v", syncErr))
+		}
+		for _, item := range synced {
+			attachmentPaths = append(attachmentPaths, item.RelPath)
+		}
+	}
+
 	isResume := strings.TrimSpace(ec.Task.AISessionID) != ""
 	systemPrompt := runner.BuildSystemPrompt(ec.WorktreePath, baseBranch, ec.BranchName)
 	taskPrompt := runner.BuildTaskPrompt(runner.PromptInput{
-		Task:         ec.Task,
-		Component:    ec.Component,
-		Comments:     ec.Comments,
-		WorktreePath: ec.WorktreePath,
-		BaseBranch:   baseBranch,
-		BranchName:   ec.BranchName,
-		IsResume:     isResume,
+		Task:            ec.Task,
+		Component:       ec.Component,
+		Comments:        ec.Comments,
+		AttachmentPaths: attachmentPaths,
+		WorktreePath:    ec.WorktreePath,
+		BaseBranch:      baseBranch,
+		BranchName:      ec.BranchName,
+		IsResume:        isResume,
 	})
 
 	var capturedSessionID = strings.TrimSpace(ec.Task.AISessionID)

@@ -183,7 +183,9 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.DeleteTask(r.Context(), r.PathValue("id")); err != nil {
+	taskID := r.PathValue("id")
+	keys, _ := s.store.ListAttachmentKeysByTask(r.Context(), taskID)
+	if err := s.store.DeleteTask(r.Context(), taskID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "task not found")
 			return
@@ -191,6 +193,7 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete task")
 		return
 	}
+	s.deleteStorageKeysAsync(keys)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -216,27 +219,29 @@ func (s *Server) handleListTaskComments(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleCreateTaskComment(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Body           string `json:"body"`
-		TriggersResume bool   `json:"triggers_resume"`
+		Body           string   `json:"body"`
+		TriggersResume bool     `json:"triggers_resume"`
+		AttachmentIDs  []string `json:"attachment_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if strings.TrimSpace(req.Body) == "" {
-		writeError(w, http.StatusBadRequest, "comment body is required")
+	if strings.TrimSpace(req.Body) == "" && len(req.AttachmentIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "comment body or attachment is required")
 		return
 	}
 
 	user := currentUser(r)
 	authorID := user.ID
-	comment, task, err := s.store.CreateTaskComment(
+	comment, task, linkedAttachments, err := s.store.CreateTaskCommentWithAttachments(
 		r.Context(),
 		r.PathValue("id"),
 		protocol.CommentAuthorUser,
 		&authorID,
 		req.Body,
 		req.TriggersResume,
+		req.AttachmentIDs,
 	)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -247,6 +252,12 @@ func (s *Server) handleCreateTaskComment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	for _, att := range linkedAttachments {
+		s.hub.BroadcastClients(protocol.EventAttachmentCreated, protocol.AttachmentCreatedPayload{
+			TaskID:     task.ID,
+			Attachment: att,
+		})
+	}
 	s.hub.BroadcastClients(protocol.EventCommentCreated, protocol.CommentCreatedPayload{
 		TaskID:  task.ID,
 		Comment: comment,
@@ -258,7 +269,8 @@ func (s *Server) handleCreateTaskComment(w http.ResponseWriter, r *http.Request)
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"comment": comment,
-		"task":    task,
+		"comment":     comment,
+		"task":        task,
+		"attachments": linkedAttachments,
 	})
 }

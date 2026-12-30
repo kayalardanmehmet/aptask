@@ -49,7 +49,8 @@ func main() {
 	apiServer.Hub().StartWatchdog(ctx)
 
 	go func() {
-		log.Printf("aptask-server v%s listening on %s (db=%s)", protocol.Version, cfg.Addr, cfg.DBPath)
+		log.Printf("aptask-server v%s listening on %s (db=%s, storage=%s, push=%v)",
+			protocol.Version, cfg.Addr, cfg.DBPath, apiServer.Storage().Driver(), apiServer.Push().Enabled())
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server error: %v", err)
 		}

@@ -90,14 +90,9 @@ func buildInitialPrompt(in PromptInput) string {
 
 	if len(in.AttachmentPaths) > 0 {
 		sb.WriteString("\n## Attached Files (in worktree)\n\n")
-		sb.WriteString("Inspect these local files if relevant to the task:\n")
+		sb.WriteString("Inspect these local screenshots/files using your file or image reading tools before making changes:\n")
 		for _, p := range in.AttachmentPaths {
-			rel := p
-			if in.WorktreePath != "" {
-				if r, err := filepath.Rel(in.WorktreePath, p); err == nil && !strings.HasPrefix(r, "..") {
-					rel = r
-				}
-			}
+			rel := normalizeAttachmentPromptPath(in.WorktreePath, p)
 			sb.WriteString(fmt.Sprintf("- `%s`\n", rel))
 		}
 	}
@@ -143,9 +138,10 @@ func buildResumePrompt(in PromptInput) string {
 	}
 
 	if len(in.AttachmentPaths) > 0 {
-		sb.WriteString("Attached files available under `.aptask/attachments/`:\n")
+		sb.WriteString("Attached screenshots/files available in this worktree (inspect them with your file/image tools if relevant):\n")
 		for _, p := range in.AttachmentPaths {
-			sb.WriteString(fmt.Sprintf("- `%s`\n", p))
+			rel := normalizeAttachmentPromptPath(in.WorktreePath, p)
+			sb.WriteString(fmt.Sprintf("- `%s`\n", rel))
 		}
 		sb.WriteString("\n")
 	}
@@ -154,6 +150,15 @@ func buildResumePrompt(in PromptInput) string {
 	sb.WriteString(in.BranchName)
 	sb.WriteString("`, verify your changes, and conclude with the `aptask-result` JSON block.\n")
 	return sb.String()
+}
+
+func normalizeAttachmentPromptPath(worktreePath, p string) string {
+	if worktreePath != "" && filepath.IsAbs(p) {
+		if r, err := filepath.Rel(worktreePath, p); err == nil && !strings.HasPrefix(r, "..") {
+			return filepath.ToSlash(r)
+		}
+	}
+	return filepath.ToSlash(p)
 }
 
 var (

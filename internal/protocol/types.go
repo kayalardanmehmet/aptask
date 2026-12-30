@@ -98,8 +98,10 @@ const (
 	EventTaskUpdated     = "task.updated"
 	EventTaskLogBatch    = "task.log_batch"
 	EventTaskLogAppended = "task.log_appended"
-	EventWorktreeCleanup = "worktree.cleanup"
-	EventCommentCreated  = "comment.created"
+	EventWorktreeCleanup   = "worktree.cleanup"
+	EventCommentCreated    = "comment.created"
+	EventAttachmentCreated = "attachment.created"
+	EventAttachmentDeleted = "attachment.deleted"
 )
 
 // WSEnvelope is the standard frame sent over both worker and web client WebSockets.
@@ -244,4 +246,12 @@ type TaskDetail struct {
 	Comments    []TaskComment    `json:"comments"`
 	Attachments []TaskAttachment `json:"attachments"`
 	Runs        []TaskRun        `json:"runs"`
+}
+
+type PushSubscription struct {
+	ID        string    `json:"id"`
+	UserID    string    `json:"user_id"`
+	Endpoint  string    `json:"endpoint"`
+	UserAgent string    `json:"user_agent"`
+	CreatedAt time.Time `json:"created_at"`
 }

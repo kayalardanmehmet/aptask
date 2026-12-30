@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -108,6 +110,71 @@ func (c *Client) ListCleanupTasks(ctx context.Context) ([]protocol.CleanupTaskIt
 		return nil, err
 	}
 	return resp.Tasks, nil
+}
+
+// DownloadAttachment streams an attachment from the server directly to destPath atomically.
+func (c *Client) DownloadAttachment(ctx context.Context, attachmentID, destPath string) error {
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		c.BaseURL+"/api/worker/attachments/"+url.PathEscape(attachmentID),
+		nil,
+	)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+
+	res, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		var errPayload struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &errPayload)
+		return &APIError{
+			StatusCode: res.StatusCode,
+			Message:    errPayload.Error,
+		}
+	}
+
+	dir := filepath.Dir(destPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create attachment dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".dl-*")
+	if err != nil {
+		return fmt.Errorf("create temp attachment file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := io.Copy(tmp, res.Body); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("download attachment %s: %w", attachmentID, err)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return fmt.Errorf("finalize attachment %s: %w", attachmentID, err)
+	}
+	cleanup = false
+	return nil
 }
 
 // WorkerWSURL returns the WebSocket URL for /api/ws/worker derived from BaseURL.

@@ -266,6 +266,39 @@ export const en = {
   memberDeletedToast: '{name} removed from the team.',
   memberDeleteConfirm: 'Remove {name} from this workspace?',
   adminOnlyHint: 'Contact an administrator to invite new team members.',
+
+  // Attachments
+  attachmentsHeading: 'Attachments',
+  attachFilesButton: 'Attach',
+  attachCameraButton: 'Camera',
+  attachDropHint: 'Drop files, paste screenshot (Ctrl/Cmd+V), or browse',
+  attachCompactHint: 'Paste screenshot or attach files',
+  uploadingAttachments: 'Uploading files...',
+  attachmentUploadedToast: '{count} attachment(s) uploaded.',
+  attachmentDeletedToast: 'Attachment removed.',
+  attachmentDeleteConfirm: 'Delete "{name}"?',
+  attachmentTooLarge: '"{name}" exceeds the 20 MB limit.',
+  attachmentUploadPartialError: 'Task created in Backlog, but file upload failed: {error}',
+  downloadAttachment: 'Download',
+  openImagePreview: 'Preview image',
+  removePendingFile: 'Remove file',
+
+  // Web Push Notifications
+  pushTitle: 'Push notifications',
+  pushDescription: 'Get alerted on this device when tasks need input, enter review, or fail.',
+  pushEnable: 'Enable notifications',
+  pushDisable: 'Disable on this device',
+  pushEnabling: 'Enabling...',
+  pushActive: 'Active on this device',
+  pushSendTest: 'Send test',
+  pushTestSentToast: 'Test notification sent ({count} device).',
+  pushTestNoSubToast: 'No active subscription found for this account.',
+  pushEnabledToast: 'Push notifications enabled on this device.',
+  pushDisabledToast: 'Push notifications disabled on this device.',
+  pushDeniedHint: 'Notifications are blocked in browser settings. Allow notifications for this site to enable alerts.',
+  pushInsecureHint: 'Web Push requires HTTPS (or localhost). Access aptask over HTTPS to enable notifications.',
+  pushIosInstallHint: 'On iOS, tap Share → "Add to Home Screen" and open aptask from your Home Screen to enable push alerts.',
+  pushUnsupportedHint: 'This browser does not support Web Push notifications.',
 };
 
 export type TranslationDictionary = typeof en;

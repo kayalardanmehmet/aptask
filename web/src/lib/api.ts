@@ -1,7 +1,10 @@
 import type {
   ComponentItem,
   Project,
+  PushDispatchReport,
+  PushSubscriptionItem,
   Task,
+  TaskAttachment,
   TaskComment,
   TaskDetail,
   TaskLog,
@@ -32,7 +35,8 @@ async function request<T>(path: string, init?: RequestInit, skipUnauthorized = f
   const headers: Record<string, string> = {
     ...(init?.headers as Record<string, string> | undefined),
   };
-  if (init?.body !== undefined && !headers['Content-Type']) {
+  const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
+  if (init?.body !== undefined && !isFormData && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
 
@@ -249,12 +253,79 @@ export async function deleteTask(id: string): Promise<void> {
 
 export async function createTaskComment(
   taskId: string,
-  input: { body: string; triggers_resume: boolean }
-): Promise<{ comment: TaskComment; task: Task }> {
+  input: { body: string; triggers_resume: boolean; attachment_ids?: string[] }
+): Promise<{ comment: TaskComment; task: Task; attachments?: TaskAttachment[] }> {
   return request(`/api/tasks/${encodeURIComponent(taskId)}/comments`, {
     method: 'POST',
     body: JSON.stringify(input),
   });
+}
+
+// Attachments
+export function attachmentUrl(id: string, download = false): string {
+  const base = `/api/attachments/${encodeURIComponent(id)}`;
+  return download ? `${base}?download=1` : base;
+}
+
+export async function uploadTaskAttachments(
+  taskId: string,
+  files: File[],
+  commentId?: string
+): Promise<TaskAttachment[]> {
+  if (files.length === 0) return [];
+  const form = new FormData();
+  if (commentId) {
+    form.append('comment_id', commentId);
+  }
+  for (const f of files) {
+    form.append('file', f, f.name);
+  }
+  const res = await request<{ attachments?: TaskAttachment[]; attachment?: TaskAttachment }>(
+    `/api/tasks/${encodeURIComponent(taskId)}/attachments`,
+    {
+      method: 'POST',
+      body: form,
+    }
+  );
+  if (res.attachments) return res.attachments;
+  return res.attachment ? [res.attachment] : [];
+}
+
+export async function deleteAttachment(id: string): Promise<void> {
+  await request(`/api/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+// Web Push (VAPID)
+export async function getVapidPublicKey(): Promise<{ public_key: string; enabled: boolean }> {
+  return request('/api/push/vapid-key');
+}
+
+export async function listPushSubscriptions(): Promise<PushSubscriptionItem[]> {
+  const res = await request<{ subscriptions: PushSubscriptionItem[] }>('/api/push/subscriptions');
+  return res.subscriptions || [];
+}
+
+export async function savePushSubscription(input: {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  user_agent?: string;
+}): Promise<PushSubscriptionItem> {
+  const res = await request<{ subscription: PushSubscriptionItem }>('/api/push/subscriptions', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.subscription;
+}
+
+export async function deletePushSubscription(endpoint: string): Promise<void> {
+  await request('/api/push/subscriptions', {
+    method: 'DELETE',
+    body: JSON.stringify({ endpoint }),
+  });
+}
+
+export async function sendTestPush(): Promise<PushDispatchReport> {
+  return request<PushDispatchReport>('/api/push/test', { method: 'POST' });
 }
 
 export async function listTaskLogs(taskId: string, afterId = 0, limit = 500): Promise<TaskLog[]> {

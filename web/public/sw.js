@@ -1,4 +1,4 @@
-// Service Worker foundation for PWA installability & Web Push notifications
+// Service Worker for PWA installability & VAPID Web Push notifications
 self.addEventListener('install', () => {
   self.skipWaiting();
 });
@@ -9,17 +9,25 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('push', (event) => {
   if (!event.data) return;
-  let data = { title: 'aptask', body: 'Task status updated.', url: '/' };
+  let data = {
+    title: 'aptask',
+    body: 'Task status updated.',
+    url: '/',
+    tag: 'aptask-notification',
+  };
   try {
     data = { ...data, ...event.data.json() };
   } catch {
     data.body = event.data.text();
   }
+
   event.waitUntil(
     self.registration.showNotification(data.title, {
       body: data.body,
       icon: '/icon.svg',
       badge: '/icon.svg',
+      tag: data.tag || 'aptask-notification',
+      renotify: true,
       data: { url: data.url || '/' },
     })
   );
@@ -27,12 +35,20 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = event.notification.data?.url || '/';
+  const targetPath = event.notification.data?.url || '/';
+  const targetUrl = new URL(targetPath, self.location.origin).href;
+
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {
       for (const client of clientList) {
         if ('focus' in client) {
-          client.navigate(targetUrl);
+          try {
+            if ('navigate' in client && client.url !== targetUrl) {
+              await client.navigate(targetUrl);
+            }
+          } catch {
+            // Fall back to focusing existing client if navigation is restricted.
+          }
           return client.focus();
         }
       }

@@ -47,7 +47,7 @@ func (s *Server) handleWorkerUpdateTask(w http.ResponseWriter, r *http.Request) 
 	}
 
 	worker := currentWorker(r)
-	task, aiComment, err := s.store.UpdateTaskByWorker(r.Context(), worker.ID, r.PathValue("id"), req)
+	task, prevStatus, aiComment, err := s.store.UpdateTaskByWorker(r.Context(), worker.ID, r.PathValue("id"), req)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "task not found")
@@ -68,6 +68,9 @@ func (s *Server) handleWorkerUpdateTask(w http.ResponseWriter, r *http.Request) 
 			Comment: *aiComment,
 			Task:    task,
 		})
+	}
+	if task.Status != prevStatus && s.push != nil {
+		s.push.NotifyTaskStatus(task)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"task": task})
 }

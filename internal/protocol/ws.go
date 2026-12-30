@@ -94,6 +94,16 @@ type TaskLogAppendedPayload struct {
 	Logs   []TaskLog `json:"logs"`
 }
 
+type AttachmentCreatedPayload struct {
+	TaskID     string         `json:"task_id"`
+	Attachment TaskAttachment `json:"attachment"`
+}
+
+type AttachmentDeletedPayload struct {
+	TaskID       string `json:"task_id"`
+	AttachmentID string `json:"attachment_id"`
+}
+
 // Worker HTTP DTOs
 
 type ClaimTaskRequest struct {

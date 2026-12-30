@@ -1,9 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ClipboardEvent } from 'react';
 import { Play, Archive, X } from 'lucide-react';
 import * as api from '../lib/api';
 import { useI18n } from '../i18n';
 import { useAppStore } from '../store/AppStore';
 import type { Project, Task, TaskPriority } from '../types/api';
+import {
+  AttachmentPicker,
+  extractFilesFromClipboard,
+  MAX_ATTACHMENT_BYTES,
+} from './ui/AttachmentPicker';
 
 interface CreateTaskModalProps {
   project: Project;
@@ -33,6 +38,7 @@ export function CreateTaskModal({
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState<TaskPriority>('normal');
   const [assignedWorkerId, setAssignedWorkerId] = useState('');
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [submittingMode, setSubmittingMode] = useState<'backlog' | 'ready' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,6 +60,22 @@ export function CreateTaskModal({
     });
   }, [workers, componentId]);
 
+  const handlePaste = (e: ClipboardEvent) => {
+    const pasted = extractFilesFromClipboard(e);
+    if (pasted.length === 0) return;
+    const valid: File[] = [];
+    for (const f of pasted) {
+      if (f.size > MAX_ATTACHMENT_BYTES) {
+        setError(t('attachmentTooLarge', { name: f.name }));
+        continue;
+      }
+      if (f.size > 0) valid.push(f);
+    }
+    if (valid.length > 0) {
+      setPendingFiles((prev) => [...prev, ...valid]);
+    }
+  };
+
   const submitWithStatus = async (status: 'backlog' | 'ready') => {
     if (!componentId) {
       setError(t('noComponentError'));
@@ -64,15 +86,38 @@ export function CreateTaskModal({
     setError(null);
     setSubmittingMode(status);
     try {
-      const task = await api.createTask({
+      const hasFiles = pendingFiles.length > 0;
+      // Create as backlog first when files are attached so online workers never claim before uploads finish.
+      const initialStatus: 'backlog' | 'ready' = hasFiles && status === 'ready' ? 'backlog' : status;
+      let task = await api.createTask({
         project_id: project.id,
         component_id: componentId,
         title: title.trim(),
         description: description.trim(),
-        status,
+        status: initialStatus,
         priority,
         assigned_worker_id: assignedWorkerId || null,
       });
+
+      if (hasFiles) {
+        try {
+          await api.uploadTaskAttachments(task.id, pendingFiles);
+        } catch (upErr) {
+          upsertTaskLocal(task);
+          pushToast(
+            t('attachmentUploadPartialError', {
+              error: upErr instanceof Error ? upErr.message : t('unknownError'),
+            }),
+            'error'
+          );
+          onCreated(task);
+          return;
+        }
+        if (status === 'ready') {
+          task = await api.updateTask(task.id, { status: 'ready' });
+        }
+      }
+
       upsertTaskLocal(task);
       pushToast(
         status === 'ready'
@@ -105,6 +150,7 @@ export function CreateTaskModal({
           borderColor: 'var(--border-subtle)',
           boxShadow: 'var(--shadow-popover)',
         }}
+        onPaste={handlePaste}
         onKeyDown={(e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && title.trim() && !submittingMode) {
             e.preventDefault();
@@ -195,6 +241,19 @@ export function CreateTaskModal({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-primary)',
               }}
+            />
+          </div>
+
+          <div>
+            <span className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              {t('attachmentsHeading')}
+              {pendingFiles.length > 0 && ` (${pendingFiles.length})`}
+            </span>
+            <AttachmentPicker
+              files={pendingFiles}
+              onChange={setPendingFiles}
+              onError={(msg) => setError(msg)}
+              disabled={submittingMode !== null}
             />
           </div>
 

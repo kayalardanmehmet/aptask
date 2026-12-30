@@ -1,29 +1,107 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"aptask/internal/protocol"
+	"aptask/internal/server/push"
+	"aptask/internal/server/storage"
 	"aptask/internal/server/store"
 )
 
-type Server struct {
-	cfg   Config
-	store *store.Store
-	hub   *Hub
-	mux   *http.ServeMux
+// Option customizes Server dependencies (useful for injecting custom storage or push senders).
+type Option func(*serverOptions)
+
+type serverOptions struct {
+	storage    storage.Store
+	pushSender push.Sender
 }
 
-func New(cfg Config, st *store.Store) *Server {
+func WithStorage(st storage.Store) Option {
+	return func(o *serverOptions) {
+		o.storage = st
+	}
+}
+
+func WithPushSender(sender push.Sender) Option {
+	return func(o *serverOptions) {
+		o.pushSender = sender
+	}
+}
+
+type Server struct {
+	cfg     Config
+	store   *store.Store
+	hub     *Hub
+	storage storage.Store
+	push    *push.Service
+	mux     *http.ServeMux
+}
+
+func New(cfg Config, st *store.Store, opts ...Option) *Server {
+	var o serverOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+
+	if cfg.MaxUploadBytes <= 0 {
+		cfg.MaxUploadBytes = defaultMaxUploadBytes
+	}
+
+	blobStore := o.storage
+	if blobStore == nil {
+		uploadsDir := strings.TrimSpace(cfg.UploadsDir)
+		if uploadsDir == "" {
+			if cfg.DBPath != "" && cfg.DBPath != ":memory:" && !strings.HasPrefix(cfg.DBPath, "file:") {
+				uploadsDir = filepath.Join(filepath.Dir(cfg.DBPath), "uploads")
+			} else {
+				uploadsDir = filepath.Join(os.TempDir(), "aptask-uploads")
+			}
+		}
+		var err error
+		blobStore, err = storage.New(storage.Config{
+			Driver:            cfg.StorageDriver,
+			UploadsDir:        uploadsDir,
+			S3Endpoint:        cfg.S3Endpoint,
+			S3Region:          cfg.S3Region,
+			S3BucketName:      cfg.S3BucketName,
+			S3AccessKeyID:     cfg.S3AccessKeyID,
+			S3SecretAccessKey: cfg.S3SecretAccessKey,
+		})
+		if err != nil {
+			log.Fatalf("failed to initialize attachment storage (%s): %v", cfg.StorageDriver, err)
+		}
+	}
+
+	vapidSubject := strings.TrimSpace(cfg.VAPIDSubject)
+	if vapidSubject == "" && strings.TrimSpace(cfg.AdminEmail) != "" {
+		vapidSubject = "mailto:" + strings.TrimSpace(cfg.AdminEmail)
+	}
+	pushSvc := push.NewService(st, push.Config{
+		Subject:    vapidSubject,
+		PublicKey:  cfg.VAPIDPublicKey,
+		PrivateKey: cfg.VAPIDPrivateKey,
+	}, o.pushSender)
+	if err := pushSvc.EnsureKeys(context.Background()); err != nil {
+		log.Printf("warning: failed to initialize VAPID push keys: %v", err)
+	}
+
 	s := &Server{
-		cfg:   cfg,
-		store: st,
-		hub:   NewHub(st),
-		mux:   http.NewServeMux(),
+		cfg:     cfg,
+		store:   st,
+		hub:     NewHub(st),
+		storage: blobStore,
+		push:    pushSvc,
+		mux:     http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s
@@ -37,8 +115,19 @@ func (s *Server) Hub() *Hub {
 	return s.hub
 }
 
+func (s *Server) Push() *push.Service {
+	return s.push
+}
+
+func (s *Server) Storage() storage.Store {
+	return s.storage
+}
+
 func (s *Server) Shutdown() {
 	s.hub.Shutdown()
+	if s.push != nil {
+		s.push.Shutdown()
+	}
 }
 
 func (s *Server) registerRoutes() {
@@ -67,6 +156,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/worker/tasks/{id}", s.requireWorker(s.handleWorkerGetTask))
 	s.mux.HandleFunc("PATCH /api/worker/tasks/{id}", s.requireWorker(s.handleWorkerUpdateTask))
 	s.mux.HandleFunc("GET /api/worker/tasks/cleanup", s.requireWorker(s.handleWorkerCleanupTasks))
+	s.mux.HandleFunc("GET /api/worker/attachments/{id}", s.requireWorker(s.handleWorkerDownloadAttachment))
 
 	// WebSocket Channels
 	s.mux.HandleFunc("GET /api/ws/worker", s.requireWorker(s.handleWorkerWS))
@@ -84,7 +174,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/components/{id}", s.requireUser(s.handleUpdateComponent))
 	s.mux.HandleFunc("DELETE /api/components/{id}", s.requireUser(s.handleDeleteComponent))
 
-	// Tasks & Comments
+	// Tasks, Comments, Logs & Attachments
 	s.mux.HandleFunc("GET /api/tasks", s.requireUser(s.handleListTasks))
 	s.mux.HandleFunc("POST /api/tasks", s.requireUser(s.handleCreateTask))
 	s.mux.HandleFunc("GET /api/tasks/{id}", s.requireUser(s.handleGetTask))
@@ -96,6 +186,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/tasks/{id}/logs", s.requireUser(s.handleListTaskLogs))
 	s.mux.HandleFunc("POST /api/tasks/{id}/cancel", s.requireUser(s.handleCancelTask))
 
+	s.mux.HandleFunc("POST /api/tasks/{id}/attachments", s.requireUser(s.handleUploadTaskAttachments))
+	s.mux.HandleFunc("GET /api/attachments/{id}", s.requireUser(s.handleDownloadAttachment))
+	s.mux.HandleFunc("DELETE /api/attachments/{id}", s.requireUser(s.handleDeleteAttachment))
+
+	// Web Push Notifications (VAPID)
+	s.mux.HandleFunc("GET /api/push/vapid-key", s.requireUser(s.handleGetVAPIDKey))
+	s.mux.HandleFunc("GET /api/push/subscriptions", s.requireUser(s.handleListPushSubscriptions))
+	s.mux.HandleFunc("POST /api/push/subscriptions", s.requireUser(s.handleUpsertPushSubscription))
+	s.mux.HandleFunc("DELETE /api/push/subscriptions", s.requireUser(s.handleDeletePushSubscription))
+	s.mux.HandleFunc("POST /api/push/test", s.requireUser(s.handleTestPush))
+
 	// Static PWA fallback
 	s.mux.HandleFunc("/", s.handleSPAFallback)
 }
@@ -106,11 +207,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		dbStatus = "error"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"db":      dbStatus,
-		"service": "aptask-server",
-		"version": protocol.Version,
-		"time":    time.Now().UTC(),
+		"status":       "ok",
+		"db":           dbStatus,
+		"storage":      s.storage.Driver(),
+		"push_enabled": s.push != nil && s.push.Enabled(),
+		"service":      "aptask-server",
+		"version":      protocol.Version,
+		"time":         time.Now().UTC(),
 	})
 }
 

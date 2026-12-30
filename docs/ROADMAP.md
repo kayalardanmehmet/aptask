@@ -49,11 +49,11 @@ Development is structured into 6 incremental, end-to-end verifiable phases.
 
 ---
 
-## Phase 5: Attachments (`local` + `S3/R2`) & Web Push Notifications
-- [ ] Pluggable storage backend (`local` `/data/uploads` driver + `s3` Cloudflare R2 / AWS S3 driver)
-- [ ] Mobile gallery/camera upload and desktop clipboard image paste in task creation & comments
-- [ ] CLI attachment sync into `.aptask/attachments/` inside the active worktree for multimodal AI inspection
-- [ ] VAPID Web Push subscription & notification dispatcher (`Needs Input`, `In Review`, `Failed`)
+## Phase 5: Attachments (`local` + `S3/R2`) & Web Push Notifications ✅
+- [x] Pluggable storage backend (`local` `/data/uploads` driver + `s3` Cloudflare R2 / AWS S3 driver)
+- [x] Mobile gallery/camera upload and desktop clipboard image paste in task creation & comments
+- [x] CLI attachment sync into `.aptask/attachments/` inside the active worktree for multimodal AI inspection
+- [x] VAPID Web Push subscription & notification dispatcher (`Needs Input`, `In Review`, `Failed`)
 
 ---
 

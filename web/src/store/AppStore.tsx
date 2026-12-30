@@ -8,8 +8,11 @@ import {
   type ReactNode,
 } from 'react';
 import * as api from '../lib/api';
+import { detachCurrentPushOnLogout, syncExistingPushSubscription } from '../lib/push';
 import { ClientWebSocket, type WSConnectionState } from '../lib/ws';
 import type {
+  AttachmentCreatedEventPayload,
+  AttachmentDeletedEventPayload,
   CommentCreatedEventPayload,
   Project,
   Task,
@@ -275,6 +278,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       .finally(() => {
         if (active) setWorkspaceLoading(false);
       });
+    syncExistingPushSubscription().catch(() => {});
     return () => {
       active = false;
     };
@@ -347,6 +351,30 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           });
           break;
         }
+        case 'attachment.created': {
+          const payload = env.payload as AttachmentCreatedEventPayload | undefined;
+          if (!payload?.attachment || payload.task_id !== openTaskIdRef.current) return;
+          setOpenTaskDetail((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              attachments: upsertById(prev.attachments, payload.attachment),
+            };
+          });
+          break;
+        }
+        case 'attachment.deleted': {
+          const payload = env.payload as AttachmentDeletedEventPayload | undefined;
+          if (!payload?.attachment_id || payload.task_id !== openTaskIdRef.current) return;
+          setOpenTaskDetail((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              attachments: prev.attachments.filter((a) => a.id !== payload.attachment_id),
+            };
+          });
+          break;
+        }
         case 'worker.status_changed': {
           const payload = env.payload as WorkerStatusEventPayload | undefined;
           if (!payload?.worker_id) return;
@@ -400,6 +428,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     try {
+      await detachCurrentPushOnLogout();
       await api.logout();
     } catch {
       // Clear local session regardless of network response.
