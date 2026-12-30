@@ -477,7 +477,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
             </header>
 
             {/* Drawer Body */}
-            <div className={`flex-1 min-h-0 flex flex-col ${activeTab === 'logs' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
+            <div className={`flex-1 min-h-0 flex flex-col overflow-x-hidden ${activeTab === 'logs' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
               {/* Contextual Action Banner (always visible on Overview & Logs) */}
               {activeTab !== 'runs' && (
                 <div className="px-4 sm:px-6 pt-4 shrink-0">
@@ -553,7 +553,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                       </div>
                       {task.pending_question && (
                         <p
-                          className="text-sm leading-relaxed whitespace-pre-wrap"
+                          className="text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
                           style={{ color: 'var(--status-input-sub)' }}
                         >
                           {task.pending_question}
@@ -624,7 +624,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                         </div>
                       </div>
                       <p
-                        className="text-sm leading-relaxed whitespace-pre-wrap"
+                        className="text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
                         style={{ color: 'var(--status-review-sub)' }}
                       >
                         {task.result_summary || t('bannerInReviewNoSummary')}
@@ -648,7 +648,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                           <AlertCircle className="w-4 h-4 shrink-0" />
                           <span>{t('bannerFailedTitle')}</span>
                         </div>
-                        <p className="text-xs mt-0.5" style={{ color: 'var(--status-danger-sub)' }}>
+                        <p className="text-xs mt-0.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere]" style={{ color: 'var(--status-danger-sub)' }}>
                           {task.result_summary || t('bannerFailedSubtitle')}
                         </p>
                       </div>
@@ -1224,7 +1224,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                               >
                                 {entry.stream}
                               </span>
-                              <span className="whitespace-pre-wrap flex-1 min-w-0" style={{ color: entry.stream === 'stderr' ? '#f8b4ad' : '#e7e5e4' }}>
+                              <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] flex-1 min-w-0" style={{ color: entry.stream === 'stderr' ? '#f8b4ad' : '#e7e5e4' }}>
                                 {entry.content}
                               </span>
                             </div>

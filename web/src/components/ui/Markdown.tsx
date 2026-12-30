@@ -18,7 +18,7 @@ function renderInline(text: string): ReactNode[] {
       nodes.push(
         <code
           key={key++}
-          className="rounded px-1.5 py-0.5 font-mono text-[0.86em]"
+          className="rounded px-1.5 py-0.5 font-mono text-[0.86em] break-words [overflow-wrap:anywhere]"
           style={{
             backgroundColor: 'var(--bg-subtle)',
             color: 'var(--text-primary)',
@@ -48,7 +48,7 @@ function renderInline(text: string): ReactNode[] {
             href={m[2]}
             target="_blank"
             rel="noopener noreferrer"
-            className="underline underline-offset-2 transition-opacity hover:opacity-80"
+            className="underline underline-offset-2 transition-opacity hover:opacity-80 break-words [overflow-wrap:anywhere]"
             style={{ color: 'var(--accent-text)' }}
           >
             {m[1]}
@@ -218,7 +218,7 @@ export function Markdown({ content, className = '' }: { content: string; classNa
 
   return (
     <div
-      className={`max-w-[68ch] text-sm break-words ${className}`}
+      className={`max-w-[68ch] text-sm break-words [overflow-wrap:anywhere] ${className}`}
       style={{ color: 'var(--text-secondary)' }}
     >
       {blocks}
