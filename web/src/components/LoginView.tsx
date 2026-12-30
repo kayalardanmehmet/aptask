@@ -50,7 +50,11 @@ export function LoginView() {
   return (
     <div
       className="min-h-screen flex flex-col justify-between p-4 sm:p-6"
-      style={{ backgroundColor: 'var(--bg-canvas)' }}
+      style={{
+        backgroundColor: 'var(--bg-canvas)',
+        paddingTop: 'max(1rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
+      }}
     >
       {/* Top utility row */}
       <div className="flex items-center justify-end gap-2">

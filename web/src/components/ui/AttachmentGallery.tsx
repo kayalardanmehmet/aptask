@@ -175,6 +175,10 @@ export function AttachmentGallery({
           aria-modal="true"
           aria-label={activeLightbox.file_name}
           className="fixed inset-0 z-50 bg-black/85 flex flex-col items-center justify-center p-4"
+          style={{
+            paddingTop: 'max(1rem, env(safe-area-inset-top))',
+            paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
+          }}
           onClick={(e) => {
             if (e.target === e.currentTarget) setLightboxIndex(null);
           }}

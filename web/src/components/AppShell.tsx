@@ -346,58 +346,60 @@ export function AppShell() {
 
       {/* Mobile Top Bar */}
       <header
-        className="lg:hidden flex items-center justify-between gap-2 px-3.5 h-13 border-b shrink-0 pt-safe"
+        className="lg:hidden border-b shrink-0 pt-safe"
         style={{
           backgroundColor: 'var(--bg-rail)',
           borderColor: 'var(--border-subtle)',
         }}
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <BrandMark size={24} />
-          {projects.length > 0 ? (
-            <select
-              aria-label={t('selectProject')}
-              value={activeProject?.id || ''}
-              onChange={(e) => selectProject(e.target.value, 'board')}
-              className="rounded-lg border px-2 py-1 text-sm font-semibold truncate max-w-[170px]"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="text-sm font-semibold">aptask</span>
-          )}
-        </div>
+        <div className="flex items-center justify-between gap-2 px-3.5 h-13">
+          <div className="flex items-center gap-2 min-w-0">
+            <BrandMark size={24} />
+            {projects.length > 0 ? (
+              <select
+                aria-label={t('selectProject')}
+                value={activeProject?.id || ''}
+                onChange={(e) => selectProject(e.target.value, 'board')}
+                className="rounded-lg border px-2 py-1 text-sm font-semibold truncate max-w-[170px]"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-sm font-semibold">aptask</span>
+            )}
+          </div>
 
-        <div className="flex items-center gap-1.5">
-          {activeProject && route.section === 'board' && (
+          <div className="flex items-center gap-1.5">
+            {activeProject && route.section === 'board' && (
+              <button
+                type="button"
+                onClick={() => setCreateTaskComponentId(null)}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t('newTask')}</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setCreateTaskComponentId(null)}
-              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="p-2 rounded-lg"
+              style={{ color: 'var(--text-secondary)' }}
+              aria-label="Menu"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{t('newTask')}</span>
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((v) => !v)}
-            className="p-2 rounded-lg"
-            style={{ color: 'var(--text-secondary)' }}
-            aria-label="Menu"
-          >
-            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-          </button>
+          </div>
         </div>
       </header>
 

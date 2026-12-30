@@ -296,7 +296,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
         role="dialog"
         aria-modal="true"
         aria-label={task ? `#${task.seq_num} ${task.title}` : t('loading')}
-        className="w-full sm:max-w-2xl h-full flex flex-col border-l overflow-hidden"
+        className="w-full sm:max-w-2xl h-full flex flex-col border-l overflow-hidden pt-safe pb-safe sm:pt-0 sm:pb-0"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
