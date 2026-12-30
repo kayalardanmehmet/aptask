@@ -113,7 +113,26 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 		IsResume:        isResume,
 	})
 
+	effectiveTier := ec.EffectiveModelTier
+	resolvedModel := strings.TrimSpace(ec.Model)
+	resolvedEffort := strings.ToLower(strings.TrimSpace(ec.Effort))
+	if !effectiveTier.IsConcrete() && resolvedModel == "" && resolvedEffort == "" {
+		// Backwards-compatible fallback when talking to an older pre-Phase-7 server.
+		defTier, defSpec := protocol.DefaultWorkspaceSettings().Resolve(ec.RepoConfig.Runner, ec.Task.ModelTier)
+		effectiveTier = defTier
+		resolvedModel = defSpec.Model
+		resolvedEffort = defSpec.Effort
+	} else if !effectiveTier.IsConcrete() {
+		if ec.Task.ModelTier.IsConcrete() {
+			effectiveTier = ec.Task.ModelTier
+		} else {
+			effectiveTier = protocol.ModelTierBalanced
+		}
+	}
+
 	var capturedSessionID = strings.TrimSpace(ec.Task.AISessionID)
+	var capturedModel = resolvedModel
+
 	onSessionID := func(sid string) {
 		sid = strings.TrimSpace(sid)
 		if sid == "" || sid == capturedSessionID {
@@ -133,22 +152,45 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 		}
 	}
 
-	ec.Log("system", fmt.Sprintf("Starting %s runner in %s (branch: %s, resume: %v)",
-		adapter.Name(), ec.WorktreePath, ec.BranchName, isResume))
+	onModel := func(model string) {
+		model = strings.TrimSpace(model)
+		if model == "" || model == capturedModel {
+			return
+		}
+		capturedModel = model
+		if e.Client != nil {
+			upCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = e.Client.UpdateTask(upCtx, ec.Task.ID, protocol.WorkerTaskUpdateRequest{
+				RunID: ec.Run.ID,
+				Model: &model,
+			})
+		}
+	}
+
+	ec.Log("system", fmt.Sprintf("Starting %s runner in %s (branch: %s, tier: %s, model: %s, effort: %s, resume: %v)",
+		adapter.Name(), ec.WorktreePath, ec.BranchName, effectiveTier, resolvedModel, resolvedEffort, isResume))
 
 	res, runErr := adapter.Run(ctx, runner.RunRequest{
 		WorkDir:      ec.WorktreePath,
 		Prompt:       taskPrompt,
 		SystemPrompt: systemPrompt,
 		SessionID:    ec.Task.AISessionID,
-		Model:        ec.RepoConfig.Model,
+		Model:        resolvedModel,
+		Effort:       resolvedEffort,
 		ExtraArgs:    ec.RepoConfig.ExtraArgs,
 		GracePeriod:  e.GracePeriod,
 		TaskSeq:      ec.Task.SeqNum,
 		TaskTitle:    ec.Task.Title,
 		Log:          ec.Log,
 		OnSessionID:  onSessionID,
+		OnModel:      onModel,
 	})
+
+	finalModel := strings.TrimSpace(res.Model)
+	if finalModel == "" {
+		finalModel = capturedModel
+	}
 
 	finalSessionID := strings.TrimSpace(res.SessionID)
 	if finalSessionID == "" {
@@ -162,14 +204,27 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 	// 1. Cancelled remotely (`task.cancel`) or daemon shutdown.
 	if res.Cancelled || errors.Is(ctx.Err(), context.Canceled) {
 		ec.Log("system", "Task execution cancelled; worktree and AI session preserved.")
-		if e.Client != nil && finalSessionID != "" && finalSessionID != ec.Task.AISessionID {
+		if e.Client != nil && ((finalSessionID != "" && finalSessionID != ec.Task.AISessionID) || finalModel != "") {
 			upCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, _ = e.Client.UpdateTask(upCtx, ec.Task.ID, protocol.WorkerTaskUpdateRequest{
-				RunID:       ec.Run.ID,
-				AISessionID: &finalSessionID,
-				ExitCode:    &res.ExitCode,
-			})
+			req := protocol.WorkerTaskUpdateRequest{
+				RunID:    ec.Run.ID,
+				ExitCode: &res.ExitCode,
+			}
+			if finalSessionID != "" {
+				req.AISessionID = &finalSessionID
+			}
+			if finalModel != "" {
+				req.Model = &finalModel
+			}
+			if resolvedEffort != "" {
+				req.Effort = &resolvedEffort
+			}
+			if effectiveTier.IsConcrete() {
+				t := effectiveTier
+				req.ModelTier = &t
+			}
+			_, _ = e.Client.UpdateTask(upCtx, ec.Task.ID, req)
 		}
 		return &AlreadyReportedError{Err: context.Canceled}
 	}
@@ -178,7 +233,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 	if res.TimedOut || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		msg := fmt.Sprintf("Execution timed out after %d minute(s). Local worktree and AI session are preserved for inspection or resumption.", ec.RepoConfig.TimeoutMinutes)
 		ec.Log("stderr", msg)
-		e.reportFailure(ec.Task.ID, ec.Run.ID, finalSessionID, &res.ExitCode, msg)
+		e.reportFailure(ec.Task.ID, ec.Run.ID, finalSessionID, effectiveTier, finalModel, resolvedEffort, &res.ExitCode, msg)
 		return &AlreadyReportedError{Err: context.DeadlineExceeded}
 	}
 
@@ -186,7 +241,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 	if runErr != nil {
 		msg := fmt.Sprintf("AI runner (%s) failed: %v", adapter.Name(), runErr)
 		ec.Log("stderr", msg)
-		e.reportFailure(ec.Task.ID, ec.Run.ID, finalSessionID, &res.ExitCode, msg)
+		e.reportFailure(ec.Task.ID, ec.Run.ID, finalSessionID, effectiveTier, finalModel, resolvedEffort, &res.ExitCode, msg)
 		return &AlreadyReportedError{Err: runErr}
 	}
 
@@ -219,6 +274,16 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 			if finalSessionID != "" {
 				req.AISessionID = &finalSessionID
 			}
+			if effectiveTier.IsConcrete() {
+				t := effectiveTier
+				req.ModelTier = &t
+			}
+			if finalModel != "" {
+				req.Model = &finalModel
+			}
+			if resolvedEffort != "" {
+				req.Effort = &resolvedEffort
+			}
 			if _, err := e.Client.UpdateTask(upCtx, ec.Task.ID, req); err != nil {
 				return fmt.Errorf("report needs_input: %w", err)
 			}
@@ -247,7 +312,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 	if delivErr != nil {
 		msg := fmt.Sprintf("AI run succeeded, but git delivery failed: %v", delivErr)
 		ec.Log("stderr", msg)
-		e.reportFailure(ec.Task.ID, ec.Run.ID, finalSessionID, &res.ExitCode, msg)
+		e.reportFailure(ec.Task.ID, ec.Run.ID, finalSessionID, effectiveTier, finalModel, resolvedEffort, &res.ExitCode, msg)
 		return &AlreadyReportedError{Err: delivErr}
 	}
 
@@ -282,6 +347,16 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 		if finalSessionID != "" {
 			req.AISessionID = &finalSessionID
 		}
+		if effectiveTier.IsConcrete() {
+			t := effectiveTier
+			req.ModelTier = &t
+		}
+		if finalModel != "" {
+			req.Model = &finalModel
+		}
+		if resolvedEffort != "" {
+			req.Effort = &resolvedEffort
+		}
 		if _, err := e.Client.UpdateTask(upCtx, ec.Task.ID, req); err != nil {
 			return fmt.Errorf("report in_review: %w", err)
 		}
@@ -291,7 +366,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 	return nil
 }
 
-func (e *RunnerExecutor) reportFailure(taskID, runID, sessionID string, exitCode *int, reason string) {
+func (e *RunnerExecutor) reportFailure(taskID, runID, sessionID string, modelTier protocol.ModelTier, model, effort string, exitCode *int, reason string) {
 	if e.Client == nil {
 		return
 	}
@@ -307,6 +382,16 @@ func (e *RunnerExecutor) reportFailure(taskID, runID, sessionID string, exitCode
 	}
 	if sessionID != "" {
 		req.AISessionID = &sessionID
+	}
+	if modelTier.IsConcrete() {
+		t := modelTier
+		req.ModelTier = &t
+	}
+	if model != "" {
+		req.Model = &model
+	}
+	if effort != "" {
+		req.Effort = &effort
 	}
 	_, _ = e.Client.UpdateTask(ctx, taskID, req)
 }

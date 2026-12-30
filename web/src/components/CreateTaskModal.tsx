@@ -3,7 +3,7 @@ import { Play, Archive, X } from 'lucide-react';
 import * as api from '../lib/api';
 import { useI18n } from '../i18n';
 import { useAppStore } from '../store/AppStore';
-import type { Project, Task, TaskPriority } from '../types/api';
+import type { ModelTier, Project, Task, TaskPriority } from '../types/api';
 import {
   AttachmentPicker,
   extractFilesFromClipboard,
@@ -18,6 +18,7 @@ interface CreateTaskModalProps {
 }
 
 const PRIORITIES: TaskPriority[] = ['low', 'normal', 'high', 'urgent'];
+const MODEL_TIERS: ModelTier[] = ['default', 'fast', 'balanced', 'deep'];
 
 export function CreateTaskModal({
   project,
@@ -26,7 +27,7 @@ export function CreateTaskModal({
   onCreated,
 }: CreateTaskModalProps) {
   const { t } = useI18n();
-  const { workers, upsertTaskLocal, pushToast } = useAppStore();
+  const { workers, workspaceSettings, upsertTaskLocal, pushToast } = useAppStore();
 
   const defaultCompId =
     (initialComponentId && project.components.some((c) => c.id === initialComponentId)
@@ -37,6 +38,7 @@ export function CreateTaskModal({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState<TaskPriority>('normal');
+  const [modelTier, setModelTier] = useState<ModelTier>('default');
   const [assignedWorkerId, setAssignedWorkerId] = useState('');
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [submittingMode, setSubmittingMode] = useState<'backlog' | 'ready' | null>(null);
@@ -96,6 +98,7 @@ export function CreateTaskModal({
         description: description.trim(),
         status: initialStatus,
         priority,
+        model_tier: modelTier,
         assigned_worker_id: assignedWorkerId || null,
       });
 
@@ -345,6 +348,46 @@ export function CreateTaskModal({
                     }
                   >
                     {t(`priority_${p}`)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <span className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              {t('modelTierLabel')}
+            </span>
+            <div
+              className="grid grid-cols-2 sm:grid-cols-4 rounded-xl border p-1 gap-1"
+              style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+            >
+              {MODEL_TIERS.map((tier) => {
+                const active = modelTier === tier;
+                const label =
+                  tier === 'default'
+                    ? t('modelTierDefaultWithValue', {
+                        tier: t(`modelTier_${workspaceSettings.default_model_tier}`),
+                      })
+                    : t(`modelTier_${tier}`);
+                return (
+                  <button
+                    key={tier}
+                    type="button"
+                    onClick={() => setModelTier(tier)}
+                    className="rounded-lg px-2 py-1.5 text-xs font-medium transition-colors truncate"
+                    style={
+                      active
+                        ? {
+                            backgroundColor: 'var(--bg-surface)',
+                            color: 'var(--text-primary)',
+                            border: '1px solid var(--border-subtle)',
+                          }
+                        : { color: 'var(--text-muted)', border: '1px solid transparent' }
+                    }
+                    title={label}
+                  >
+                    {label}
                   </button>
                 );
               })}

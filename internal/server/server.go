@@ -144,6 +144,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/users", s.requireAdmin(s.handleCreateUser))
 	s.mux.HandleFunc("DELETE /api/users/{id}", s.requireAdmin(s.handleDeleteUser))
 
+	// Workspace Settings
+	s.mux.HandleFunc("GET /api/settings", s.requireUser(s.handleGetSettings))
+	s.mux.HandleFunc("PATCH /api/settings", s.requireAdmin(s.handleUpdateSettings))
+
 	// Workers (User Management)
 	s.mux.HandleFunc("GET /api/workers", s.requireUser(s.handleListWorkers))
 	s.mux.HandleFunc("POST /api/workers", s.requireUser(s.handleCreateWorker))

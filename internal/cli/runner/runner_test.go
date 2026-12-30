@@ -413,3 +413,81 @@ wait $CHILD_PID
 		t.Fatalf("expected TimedOut=true and error, got res=%+v err=%v", tRes, tErr)
 	}
 }
+
+func TestRunnersEffortFlagsDedupAndModelCapture(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script mock requires unix")
+	}
+
+	// 1. agy passes --model + --effort and captures nested init.model via OnModel.
+	agyArgsDump := filepath.Join(t.TempDir(), "agy-args.txt")
+	agyScript := writeExecutableScript(t, strings.ReplaceAll(`
+printf '%s\n' "$@" > "`+agyArgsDump+`"
+printf '%s\n' '{"event":"init","conversation_id":"conv_eff_1","init":{"model":"gemini-4-neon-high"}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"conv_eff_1","status":"SUCCESS","response":"___aptask-result\n{\"status\":\"completed\",\"summary\":\"Done\"}\n___"}}'
+`, "___", "```"))
+
+	agyRunner, err := runner.New(protocol.RunnerAntigravity, runner.WithBinaryPath(agyScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agyCapturedModel string
+	agyRes, err := agyRunner.Run(context.Background(), runner.RunRequest{
+		WorkDir:   t.TempDir(),
+		Prompt:    "test agy effort",
+		Model:     "gemini-4-neon",
+		Effort:    "high",
+		ExtraArgs: []string{"--effort", "xhigh"}, // ExtraArgs wins; no duplicate --effort flag
+		OnModel: func(m string) {
+			agyCapturedModel = m
+		},
+	})
+	if err != nil {
+		t.Fatalf("agy run failed: %v", err)
+	}
+	if agyRes.Model != "gemini-4-neon-high" || agyCapturedModel != "gemini-4-neon-high" {
+		t.Fatalf("expected captured agy model gemini-4-neon-high, got res=%q cb=%q", agyRes.Model, agyCapturedModel)
+	}
+	rawAgyArgs, _ := os.ReadFile(agyArgsDump)
+	agyArgStr := string(rawAgyArgs)
+	if !strings.Contains(agyArgStr, "--model\ngemini-4-neon") {
+		t.Fatalf("expected --model gemini-4-neon in agy args:\n%s", agyArgStr)
+	}
+	if strings.Count(agyArgStr, "--effort") != 1 || !strings.Contains(agyArgStr, "--effort\nxhigh") {
+		t.Fatalf("expected single deduplicated --effort xhigh in agy args:\n%s", agyArgStr)
+	}
+
+	// 2. claude passes --model + --effort and captures concrete model from system/init.
+	claudeArgsDump := filepath.Join(t.TempDir(), "claude-args.txt")
+	claudeScript := writeExecutableScript(t, strings.ReplaceAll(`
+printf '%s\n' "$@" > "`+claudeArgsDump+`"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"sess_eff_2","model":"claude-opus-4-6"}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"sess_eff_2","result":"___aptask-result\n{\"status\":\"completed\",\"summary\":\"Done\"}\n___"}'
+`, "___", "```"))
+
+	claudeRunner, err := runner.New(protocol.RunnerClaude, runner.WithBinaryPath(claudeScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claudeCapturedModel string
+	claudeRes, err := claudeRunner.Run(context.Background(), runner.RunRequest{
+		WorkDir: t.TempDir(),
+		Prompt:  "test claude effort",
+		Model:   "opus",
+		Effort:  "high",
+		OnModel: func(m string) {
+			claudeCapturedModel = m
+		},
+	})
+	if err != nil {
+		t.Fatalf("claude run failed: %v", err)
+	}
+	if claudeRes.Model != "claude-opus-4-6" || claudeCapturedModel != "claude-opus-4-6" {
+		t.Fatalf("expected captured claude model claude-opus-4-6, got res=%q cb=%q", claudeRes.Model, claudeCapturedModel)
+	}
+	rawClaudeArgs, _ := os.ReadFile(claudeArgsDump)
+	claudeArgStr := string(rawClaudeArgs)
+	if !strings.Contains(claudeArgStr, "--model\nopus") || !strings.Contains(claudeArgStr, "--effort\nhigh") {
+		t.Fatalf("expected --model opus and --effort high in claude args:\n%s", claudeArgStr)
+	}
+}

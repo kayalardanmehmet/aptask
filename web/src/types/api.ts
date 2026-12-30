@@ -12,7 +12,27 @@ export type TaskStatus =
 
 export type TaskPriority = 'low' | 'normal' | 'high' | 'urgent';
 
+export type ModelTier = 'default' | 'fast' | 'balanced' | 'deep';
+export type ConcreteModelTier = 'fast' | 'balanced' | 'deep';
+export type ReasoningEffort = '' | 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
 export type RunnerType = 'agy' | 'claude';
+
+export interface TierModelSpec {
+  model: string;
+  effort: ReasoningEffort;
+}
+
+export interface RunnerTierMap {
+  fast: TierModelSpec;
+  balanced: TierModelSpec;
+  deep: TierModelSpec;
+}
+
+export interface WorkspaceSettings {
+  default_model_tier: ConcreteModelTier;
+  runner_tiers: Record<RunnerType, RunnerTierMap>;
+}
 
 export type WorkerStatus = 'online' | 'busy' | 'offline';
 
@@ -75,6 +95,7 @@ export interface Task {
   description: string;
   status: TaskStatus;
   priority: TaskPriority;
+  model_tier: ModelTier;
   created_by: string;
   assigned_worker_id?: string | null;
   claimed_by_worker_id?: string | null;
@@ -117,6 +138,9 @@ export interface TaskRun {
   task_id: string;
   worker_id: string;
   runner_type: RunnerType;
+  model_tier?: ConcreteModelTier | '';
+  model?: string;
+  effort?: string;
   ai_session_id?: string;
   status: string;
   exit_code?: number | null;
@@ -174,6 +198,10 @@ export interface AttachmentDeletedEventPayload {
   attachment_id: string;
 }
 
+export interface SettingsUpdatedEventPayload {
+  settings: WorkspaceSettings;
+}
+
 export interface PushSubscriptionItem {
   id: string;
   user_id: string;
@@ -197,6 +225,7 @@ export interface WSEnvelope<T = unknown> {
     | 'worker.status_changed'
     | 'attachment.created'
     | 'attachment.deleted'
+    | 'settings.updated'
     | string;
   timestamp: string;
   payload?: T;

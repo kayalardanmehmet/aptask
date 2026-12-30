@@ -46,9 +46,10 @@ func New(baseURL, token string) *Client {
 }
 
 type WhoAmIResponse struct {
-	Worker   protocol.Worker    `json:"worker"`
-	Projects []protocol.Project `json:"projects"`
-	Version  string             `json:"version"`
+	Worker   protocol.Worker             `json:"worker"`
+	Projects []protocol.Project          `json:"projects"`
+	Settings *protocol.WorkspaceSettings `json:"settings,omitempty"`
+	Version  string                      `json:"version"`
 }
 
 type UpsertBindingRequest struct {

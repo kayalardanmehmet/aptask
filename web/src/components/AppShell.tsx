@@ -219,21 +219,19 @@ export function AppShell() {
 
           {/* Workspace Links */}
           <nav className="space-y-0.5 pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-            {activeProject && (
-              <button
-                type="button"
-                onClick={() => selectProject(activeProject.id, 'settings')}
-                className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm font-medium transition-colors text-left"
-                style={
-                  route.section === 'settings'
-                    ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent-text)' }
-                    : { color: 'var(--text-secondary)' }
-                }
-              >
-                <Settings className="w-4 h-4 shrink-0 opacity-80" />
-                <span>{t('navSettings')}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => selectSection('settings')}
+              className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm font-medium transition-colors text-left"
+              style={
+                route.section === 'settings'
+                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent-text)' }
+                  : { color: 'var(--text-secondary)' }
+              }
+            >
+              <Settings className="w-4 h-4 shrink-0 opacity-80" />
+              <span>{t('navSettings')}</span>
+            </button>
 
             <button
               type="button"
@@ -510,6 +508,11 @@ export function AppShell() {
           <WorkersView />
         ) : route.section === 'team' ? (
           <TeamView />
+        ) : route.section === 'settings' ? (
+          <ProjectSettingsView
+            project={activeProject}
+            onProjectDeleted={() => navigate({ section: 'board', projectId: null, taskId: null })}
+          />
         ) : !activeProject ? (
           /* First-Run Empty Workspace Onboarding */
           <div className="h-full flex items-center justify-center p-6">
@@ -540,11 +543,6 @@ export function AppShell() {
               </button>
             </div>
           </div>
-        ) : route.section === 'settings' ? (
-          <ProjectSettingsView
-            project={activeProject}
-            onProjectDeleted={() => navigate({ section: 'board', projectId: null, taskId: null })}
-          />
         ) : (
           <BoardView
             project={activeProject}

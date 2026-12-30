@@ -19,6 +19,9 @@ function parseLocation(): RouteState {
   if (path === '/team') {
     return { section: 'team', projectId: null, taskId };
   }
+  if (path === '/settings') {
+    return { section: 'settings', projectId: null, taskId };
+  }
 
   const settingsMatch = path.match(/^\/projects\/([^/]+)\/settings$/);
   if (settingsMatch) {
@@ -39,8 +42,10 @@ function buildUrl(next: RouteState): string {
     pathname = '/workers';
   } else if (next.section === 'team') {
     pathname = '/team';
-  } else if (next.section === 'settings' && next.projectId) {
-    pathname = `/projects/${encodeURIComponent(next.projectId)}/settings`;
+  } else if (next.section === 'settings') {
+    pathname = next.projectId
+      ? `/projects/${encodeURIComponent(next.projectId)}/settings`
+      : '/settings';
   } else if (next.section === 'board' && next.projectId) {
     pathname = `/projects/${encodeURIComponent(next.projectId)}`;
   }

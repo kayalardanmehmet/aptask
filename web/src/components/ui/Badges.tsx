@@ -10,10 +10,13 @@ import {
   Minus,
   ArrowUp,
   ArrowDown,
+  SlidersHorizontal,
+  Sparkles,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import type { TaskPriority, TaskStatus, WorkerStatus } from '../../types/api';
+import type { ConcreteModelTier, ModelTier, TaskPriority, TaskStatus, WorkerStatus } from '../../types/api';
 
 export function BrandMark({ size = 28 }: { size?: number }) {
   return (
@@ -236,6 +239,57 @@ export function ComponentTag({ name }: { name: string }) {
       }}
     >
       {name}
+    </span>
+  );
+}
+
+export function ModelTierBadge({
+  tier,
+  compact = false,
+}: {
+  tier: ConcreteModelTier | ModelTier | '' | undefined;
+  compact?: boolean;
+}) {
+  const { t } = useI18n();
+  if (!tier || tier === 'default') return null;
+
+  const meta = (() => {
+    switch (tier) {
+      case 'fast':
+        return {
+          bg: 'var(--status-review-bg)',
+          border: 'var(--status-review-border)',
+          text: 'var(--status-review-text)',
+          icon: <Zap className="w-3 h-3 shrink-0" />,
+        };
+      case 'deep':
+        return {
+          bg: 'var(--accent-soft)',
+          border: 'var(--accent-soft-border)',
+          text: 'var(--accent-text)',
+          icon: <Sparkles className="w-3 h-3 shrink-0" />,
+        };
+      case 'balanced':
+      default:
+        return {
+          bg: 'var(--bg-subtle)',
+          border: 'var(--border-subtle)',
+          text: 'var(--text-secondary)',
+          icon: <SlidersHorizontal className="w-3 h-3 shrink-0" />,
+        };
+    }
+  })();
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-md border font-medium leading-none whitespace-nowrap ${
+        compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-1.5 py-0.5 text-[11px]'
+      }`}
+      style={{ backgroundColor: meta.bg, borderColor: meta.border, color: meta.text }}
+      title={`${t('modelTierLabel')}: ${t(`modelTier_${tier}`)}`}
+    >
+      {meta.icon}
+      <span>{t(`modelTier_${tier}`)}</span>
     </span>
   );
 }

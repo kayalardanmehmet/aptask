@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"aptask/internal/protocol"
 )
 
 const excludeEntry = ".aptask/"
@@ -63,17 +65,10 @@ func (m *Manager) WorktreePath(componentSlug, taskID string) string {
 	return filepath.Join(m.BaseDir, slug, "task-"+sanitizeSegment(taskID))
 }
 
-// BuildBranchName produces a clean branch name such as "aptask/task-42-fix-login-crash".
+// BuildBranchName produces a clean branch name such as "aptask/task-42-fix-login-crash"
+// with Latin/Turkish transliteration for readable ASCII slugs.
 func BuildBranchName(seq int, title string) string {
-	slug := strings.ToLower(strings.TrimSpace(title))
-	slug = nonBranchAlnumRe.ReplaceAllString(slug, "-")
-	slug = strings.Trim(slug, "-")
-	if slug == "" {
-		slug = "work"
-	}
-	if len(slug) > 40 {
-		slug = strings.TrimRight(slug[:40], "-")
-	}
+	slug := protocol.Slugify(title, 40, "work")
 	if seq > 0 {
 		return fmt.Sprintf("aptask/task-%d-%s", seq, slug)
 	}

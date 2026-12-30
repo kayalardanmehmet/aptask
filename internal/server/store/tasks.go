@@ -18,6 +18,7 @@ type CreateTaskInput struct {
 	Description      string
 	Status           protocol.TaskStatus
 	Priority         protocol.TaskPriority
+	ModelTier        protocol.ModelTier
 	CreatedBy        string
 	AssignedWorkerID *string
 }
@@ -35,6 +36,7 @@ type UpdateTaskInput struct {
 	ComponentID      *string
 	Status           *protocol.TaskStatus
 	Priority         *protocol.TaskPriority
+	ModelTier        *protocol.ModelTier
 	AssignedWorkerID *string
 	ClearAssignee    bool
 }
@@ -45,6 +47,9 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (protocol.Ta
 	}
 	if in.Priority == "" {
 		in.Priority = protocol.PriorityNormal
+	}
+	if in.ModelTier == "" {
+		in.ModelTier = protocol.ModelTierDefault
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -79,6 +84,7 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (protocol.Ta
 		Description:      strings.TrimSpace(in.Description),
 		Status:           in.Status,
 		Priority:         in.Priority,
+		ModelTier:        in.ModelTier,
 		CreatedBy:        in.CreatedBy,
 		AssignedWorkerID: in.AssignedWorkerID,
 		CreatedAt:        now,
@@ -88,11 +94,11 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (protocol.Ta
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO tasks (
 			id, seq_num, project_id, component_id, title, description,
-			status, priority, created_by, assigned_worker_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			status, priority, model_tier, created_by, assigned_worker_id, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		task.ID, task.SeqNum, task.ProjectID, task.ComponentID, task.Title, task.Description,
-		string(task.Status), string(task.Priority), task.CreatedBy, task.AssignedWorkerID, task.CreatedAt, task.UpdatedAt,
+		string(task.Status), string(task.Priority), string(task.ModelTier), task.CreatedBy, task.AssignedWorkerID, task.CreatedAt, task.UpdatedAt,
 	)
 	if err != nil {
 		if isForeignKeyErr(err) {
@@ -109,12 +115,12 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (protocol.Ta
 
 func scanTask(row interface{ Scan(...any) error }) (protocol.Task, error) {
 	var t protocol.Task
-	var status, priority string
+	var status, priority, modelTier string
 	var assignedWorker, claimedWorker sql.NullString
 	var startedAt, completedAt sql.NullTime
 	err := row.Scan(
 		&t.ID, &t.SeqNum, &t.ProjectID, &t.ComponentID, &t.Title, &t.Description,
-		&status, &priority, &t.CreatedBy, &assignedWorker, &claimedWorker,
+		&status, &priority, &modelTier, &t.CreatedBy, &assignedWorker, &claimedWorker,
 		&t.BranchName, &t.PRURL, &t.AISessionID, &t.RunnerType, &t.ResultSummary, &t.PendingQuestion,
 		&t.CreatedAt, &t.UpdatedAt, &startedAt, &completedAt,
 	)
@@ -123,6 +129,10 @@ func scanTask(row interface{ Scan(...any) error }) (protocol.Task, error) {
 	}
 	t.Status = protocol.TaskStatus(status)
 	t.Priority = protocol.TaskPriority(priority)
+	t.ModelTier = protocol.ModelTier(modelTier)
+	if !t.ModelTier.IsValid() {
+		t.ModelTier = protocol.ModelTierDefault
+	}
 	if assignedWorker.Valid {
 		v := assignedWorker.String
 		t.AssignedWorkerID = &v
@@ -140,7 +150,7 @@ func scanTask(row interface{ Scan(...any) error }) (protocol.Task, error) {
 
 const taskSelectColumns = `
 	id, seq_num, project_id, component_id, title, description,
-	status, priority, created_by, assigned_worker_id, claimed_by_worker_id,
+	status, priority, model_tier, created_by, assigned_worker_id, claimed_by_worker_id,
 	branch_name, pr_url, ai_session_id, runner_type, result_summary, pending_question,
 	created_at, updated_at, started_at, completed_at
 `
@@ -244,6 +254,9 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 	if in.Priority != nil {
 		t.Priority = *in.Priority
 	}
+	if in.ModelTier != nil {
+		t.ModelTier = *in.ModelTier
+	}
 	if in.ClearAssignee {
 		t.AssignedWorkerID = nil
 	} else if in.AssignedWorkerID != nil {
@@ -264,11 +277,11 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE tasks SET
-			title = ?, description = ?, component_id = ?, status = ?, priority = ?,
+			title = ?, description = ?, component_id = ?, status = ?, priority = ?, model_tier = ?,
 			assigned_worker_id = ?, pending_question = ?, updated_at = ?, completed_at = ?
 		WHERE id = ?
 	`,
-		t.Title, t.Description, t.ComponentID, string(t.Status), string(t.Priority),
+		t.Title, t.Description, t.ComponentID, string(t.Status), string(t.Priority), string(t.ModelTier),
 		t.AssignedWorkerID, t.PendingQuestion, t.UpdatedAt, t.CompletedAt, t.ID,
 	)
 	if err != nil {
@@ -474,7 +487,7 @@ func (s *Store) ListTaskAttachments(ctx context.Context, taskID string) ([]proto
 
 func (s *Store) ListTaskRuns(ctx context.Context, taskID string) ([]protocol.TaskRun, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, task_id, worker_id, runner_type, ai_session_id, status, exit_code, started_at, finished_at
+		SELECT id, task_id, worker_id, runner_type, model_tier, model, effort, ai_session_id, status, exit_code, started_at, finished_at
 		FROM task_runs WHERE task_id = ? ORDER BY started_at DESC
 	`, taskID)
 	if err != nil {
@@ -485,13 +498,14 @@ func (s *Store) ListTaskRuns(ctx context.Context, taskID string) ([]protocol.Tas
 	runs := make([]protocol.TaskRun, 0)
 	for rows.Next() {
 		var r protocol.TaskRun
-		var rt string
+		var rt, mt string
 		var exitCode sql.NullInt64
 		var finishedAt sql.NullTime
-		if err := rows.Scan(&r.ID, &r.TaskID, &r.WorkerID, &rt, &r.AISessionID, &r.Status, &exitCode, &r.StartedAt, &finishedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.TaskID, &r.WorkerID, &rt, &mt, &r.Model, &r.Effort, &r.AISessionID, &r.Status, &exitCode, &r.StartedAt, &finishedAt); err != nil {
 			return nil, err
 		}
 		r.RunnerType = protocol.RunnerType(rt)
+		r.ModelTier = protocol.ModelTier(mt)
 		if exitCode.Valid {
 			v := int(exitCode.Int64)
 			r.ExitCode = &v
@@ -515,7 +529,7 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 	query := `
 		SELECT
 			t.id, t.seq_num, t.project_id, t.component_id, t.title, t.description,
-			t.status, t.priority, t.created_by, t.assigned_worker_id, t.claimed_by_worker_id,
+			t.status, t.priority, t.model_tier, t.created_by, t.assigned_worker_id, t.claimed_by_worker_id,
 			t.branch_name, t.pr_url, t.ai_session_id, t.runner_type, t.result_summary, t.pending_question,
 			t.created_at, t.updated_at, t.started_at, t.completed_at,
 			wb.runner_type,
@@ -556,7 +570,7 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 	`
 
 	var t protocol.Task
-	var status, priority string
+	var status, priority, modelTier string
 	var assignedWorker, claimedWorker sql.NullString
 	var startedAt, completedAt sql.NullTime
 	var boundRunner string
@@ -564,7 +578,7 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 
 	err = tx.QueryRowContext(ctx, query, args...).Scan(
 		&t.ID, &t.SeqNum, &t.ProjectID, &t.ComponentID, &t.Title, &t.Description,
-		&status, &priority, &t.CreatedBy, &assignedWorker, &claimedWorker,
+		&status, &priority, &modelTier, &t.CreatedBy, &assignedWorker, &claimedWorker,
 		&t.BranchName, &t.PRURL, &t.AISessionID, &t.RunnerType, &t.ResultSummary, &t.PendingQuestion,
 		&t.CreatedAt, &t.UpdatedAt, &startedAt, &completedAt,
 		&boundRunner,
@@ -579,6 +593,10 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 
 	now := time.Now().UTC()
 	t.Priority = protocol.TaskPriority(priority)
+	t.ModelTier = protocol.ModelTier(modelTier)
+	if !t.ModelTier.IsValid() {
+		t.ModelTier = protocol.ModelTierDefault
+	}
 	if assignedWorker.Valid {
 		v := assignedWorker.String
 		t.AssignedWorkerID = &v
@@ -618,19 +636,28 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 		return &protocol.ClaimTaskResponse{Claimed: false}, nil
 	}
 
+	wsSettings, err := loadWorkspaceSettings(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	effectiveTier, spec := wsSettings.Resolve(protocol.RunnerType(boundRunner), t.ModelTier)
+
 	run := protocol.TaskRun{
 		ID:          NewID("run"),
 		TaskID:      t.ID,
 		WorkerID:    workerID,
 		RunnerType:  protocol.RunnerType(boundRunner),
+		ModelTier:   effectiveTier,
+		Model:       spec.Model,
+		Effort:      spec.Effort,
 		AISessionID: t.AISessionID,
 		Status:      "running",
 		StartedAt:   now,
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO task_runs (id, task_id, worker_id, runner_type, ai_session_id, status, started_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, run.ID, run.TaskID, run.WorkerID, string(run.RunnerType), run.AISessionID, run.Status, run.StartedAt)
+		INSERT INTO task_runs (id, task_id, worker_id, runner_type, model_tier, model, effort, ai_session_id, status, started_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, run.ID, run.TaskID, run.WorkerID, string(run.RunnerType), string(run.ModelTier), run.Model, run.Effort, run.AISessionID, run.Status, run.StartedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -654,12 +681,15 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 	}
 
 	return &protocol.ClaimTaskResponse{
-		Claimed:     true,
-		Task:        &t,
-		Component:   &comp,
-		Run:         &run,
-		Comments:    comments,
-		Attachments: attachments,
+		Claimed:            true,
+		Task:               &t,
+		Component:          &comp,
+		Run:                &run,
+		Comments:           comments,
+		Attachments:        attachments,
+		EffectiveModelTier: effectiveTier,
+		Model:              spec.Model,
+		Effort:             spec.Effort,
 	}, nil
 }
 
@@ -793,14 +823,27 @@ func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string,
 		if runStatus != "" && runStatus != "running" {
 			finishedAt = &now
 		}
+		var runModelTier, runModel, runEffort string
+		if req.ModelTier != nil && req.ModelTier.IsConcrete() {
+			runModelTier = string(*req.ModelTier)
+		}
+		if req.Model != nil {
+			runModel = strings.TrimSpace(*req.Model)
+		}
+		if req.Effort != nil && protocol.IsValidEffort(*req.Effort) {
+			runEffort = strings.ToLower(strings.TrimSpace(*req.Effort))
+		}
 		_, err = tx.ExecContext(ctx, `
 			UPDATE task_runs
 			SET ai_session_id = CASE WHEN ? != '' THEN ? ELSE ai_session_id END,
+			    model_tier = CASE WHEN ? != '' THEN ? ELSE model_tier END,
+			    model = CASE WHEN ? != '' THEN ? ELSE model END,
+			    effort = CASE WHEN ? != '' THEN ? ELSE effort END,
 			    status = CASE WHEN ? != '' THEN ? ELSE status END,
 			    exit_code = COALESCE(?, exit_code),
 			    finished_at = COALESCE(?, finished_at)
 			WHERE id = ? AND task_id = ? AND worker_id = ?
-		`, t.AISessionID, t.AISessionID, runStatus, runStatus, req.ExitCode, finishedAt, req.RunID, t.ID, workerID)
+		`, t.AISessionID, t.AISessionID, runModelTier, runModelTier, runModel, runModel, runEffort, runEffort, runStatus, runStatus, req.ExitCode, finishedAt, req.RunID, t.ID, workerID)
 		if err != nil {
 			return protocol.Task{}, "", nil, nil, err
 		}

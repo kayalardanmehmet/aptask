@@ -1,6 +1,6 @@
 # Development Roadmap — aptask
 
-Development is structured into 6 incremental, end-to-end verifiable phases.
+Development is structured into 7 incremental, end-to-end verifiable phases.
 
 ---
 
@@ -64,9 +64,9 @@ Development is structured into 6 incremental, end-to-end verifiable phases.
 
 ---
 
-## Phase 7: Agent-Agnostic Model Tiers (`Default` / `Fast` / `Balanced` / `Deep`) & Run Observability
-- [ ] Task-level `model_tier` (`default`, `fast`, `balanced`, `deep`) stored in SQLite and selectable in task creation & detail UI (100% backwards-compatible with existing workers)
-- [ ] Admin-configurable workspace default model tier (`fast` / `balanced` / `deep`) persisted in `server_settings` and manageable from the Web/Mobile UI
-- [ ] Per-runner (`agy` & `claude`) smart default tier-to-model mappings on the CLI worker with optional overrides in `.aptask.json` / `~/.config/aptask/config.json`
-- [ ] Record the actual resolved model used for each run in `task_runs` and display it in the Task Detail / Runs UI
-- [ ] Polish: Latin/Turkish transliteration for clean git branch slugs (e.g. `ç→c`, `ğ→g`, `ı→i`, `ö→o`, `ş→s`, `ü→u`)
+## Phase 7: Agent-Agnostic Model Tiers (`Default` / `Fast` / `Balanced` / `Deep`) & Run Observability ✅
+- [x] Task-level `model_tier` (`default`, `fast`, `balanced`, `deep`) stored in SQLite and selectable in task creation & detail UI (100% backwards-compatible with existing workers)
+- [x] Admin-configurable workspace default model tier (`fast` / `balanced` / `deep`) and per-runner (`agy` & `claude`) model + effort mappings persisted in `server_settings` and manageable from **Settings → Workspace Settings** (centralized single source of truth; removed local `.aptask.json` `model` overrides)
+- [x] Server-side tier/model/effort resolution on claim (`agy`: `gemini-helium`/`gemini-4-neon`/`gemini-4-carbon` @ `high`; `claude`: `haiku`/`sonnet`/`opus` @ `high`) with `--model` and `--effort` CLI runner support
+- [x] Record the effective tier, actual resolved model, and effort used for each run in `task_runs` (with live `stream-json` model capture) and display them in the Task Detail / Runs UI
+- [x] Polish: Latin/Turkish transliteration for clean git branch & project/component slugs (e.g. `ç→c`, `ğ→g`, `ı/İ→i`, `ö→o`, `ş→s`, `ü→u`)

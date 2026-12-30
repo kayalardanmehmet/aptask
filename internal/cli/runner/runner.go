@@ -33,23 +33,26 @@ type ParsedOutcome struct {
 
 // RunRequest configures a single headless AI CLI invocation inside an isolated git worktree.
 type RunRequest struct {
-	WorkDir       string
-	Prompt        string
-	SystemPrompt  string
-	SessionID     string
-	Model         string
-	ExtraArgs     []string
-	Env           []string
-	GracePeriod   time.Duration
-	TaskSeq       int
-	TaskTitle     string
-	Log           func(stream, content string)
-	OnSessionID   func(sessionID string)
+	WorkDir      string
+	Prompt       string
+	SystemPrompt string
+	SessionID    string
+	Model        string
+	Effort       string
+	ExtraArgs    []string
+	Env          []string
+	GracePeriod  time.Duration
+	TaskSeq      int
+	TaskTitle    string
+	Log          func(stream, content string)
+	OnSessionID  func(sessionID string)
+	OnModel      func(model string)
 }
 
 // RunResult captures the outputs, exit metadata, and parsed structured outcome of a CLI run.
 type RunResult struct {
 	SessionID string
+	Model     string
 	ExitCode  int
 	FinalText string
 	Outcome   ParsedOutcome
@@ -219,4 +222,16 @@ func extractSessionIDFromMap(m map[string]any) string {
 		}
 	}
 	return ""
+}
+
+// hasCLIFlag checks whether args already contains flagName (either "--flag" or "--flag=value")
+// so runner-managed flags never duplicate explicit extra_args overrides.
+func hasCLIFlag(args []string, flagName string) bool {
+	prefix := flagName + "="
+	for _, a := range args {
+		if a == flagName || strings.HasPrefix(a, prefix) {
+			return true
+		}
+	}
+	return false
 }

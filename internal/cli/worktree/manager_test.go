@@ -42,6 +42,35 @@ func initTempGitRepo(t *testing.T) string {
 	return repoDir
 }
 
+func TestBuildBranchNameTransliteration(t *testing.T) {
+	tests := []struct {
+		seq   int
+		title string
+		want  string
+	}{
+		{
+			seq:   12,
+			title: "Kullanıcı Giriş Çıkış Öğelerini Güncelle",
+			want:  "aptask/task-12-kullanici-giris-cikis-ogelerini-guncelle",
+		},
+		{
+			seq:   5,
+			title: "İŞLEM IŞIK Şifre Sıfırlama",
+			want:  "aptask/task-5-islem-isik-sifre-sifirlama",
+		},
+		{
+			seq:   9,
+			title: "Übergröße & Diseño Fix",
+			want:  "aptask/task-9-ubergrosse-diseno-fix",
+		},
+	}
+	for _, tc := range tests {
+		if got := BuildBranchName(tc.seq, tc.title); got != tc.want {
+			t.Fatalf("BuildBranchName(%d, %q) = %q, want %q", tc.seq, tc.title, got, tc.want)
+		}
+	}
+}
+
 func TestWorktreeLifecycleCopySetupResumeAndCleanup(t *testing.T) {
 	ctx := context.Background()
 	repoDir := initTempGitRepo(t)

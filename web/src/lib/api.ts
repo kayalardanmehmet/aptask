@@ -1,8 +1,12 @@
 import type {
   ComponentItem,
+  ConcreteModelTier,
+  ModelTier,
   Project,
   PushDispatchReport,
   PushSubscriptionItem,
+  RunnerTierMap,
+  RunnerType,
   Task,
   TaskAttachment,
   TaskComment,
@@ -13,6 +17,7 @@ import type {
   User,
   UserRole,
   Worker,
+  WorkspaceSettings,
 } from '../types/api';
 
 export class ApiError extends Error {
@@ -104,6 +109,27 @@ export async function createUser(input: {
 
 export async function deleteUser(id: string): Promise<void> {
   await request(`/api/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+// Workspace Settings
+export async function getWorkspaceSettings(): Promise<{
+  settings: WorkspaceSettings;
+  defaults: WorkspaceSettings;
+}> {
+  return request('/api/settings');
+}
+
+export async function updateWorkspaceSettings(input: {
+  default_model_tier?: ConcreteModelTier;
+  runner_tiers?: Partial<Record<RunnerType, RunnerTierMap>>;
+}): Promise<{
+  settings: WorkspaceSettings;
+  defaults: WorkspaceSettings;
+}> {
+  return request('/api/settings', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
 }
 
 // Workers
@@ -215,6 +241,7 @@ export async function createTask(input: {
   description?: string;
   status: 'backlog' | 'ready';
   priority: TaskPriority;
+  model_tier?: ModelTier;
   assigned_worker_id?: string | null;
 }): Promise<Task> {
   const res = await request<{ task: Task }>('/api/tasks', {
@@ -236,6 +263,7 @@ export async function updateTask(
     component_id?: string;
     status?: TaskStatus;
     priority?: TaskPriority;
+    model_tier?: ModelTier;
     assigned_worker_id?: string | null;
     clear_assignee?: boolean;
   }

@@ -1,7 +1,7 @@
 # Development Progress — aptask
 
 ## Current Status
-- **Active Phase:** Phase 7 — Agent-Agnostic Model Tiers & Run Observability (Ready to Plan)
+- **Active Phase:** Phase 7 — Agent-Agnostic Model Tiers & Run Observability (Completed)
 - **Last Updated:** 2026-12-31
 
 ## Phase Summary
@@ -14,7 +14,7 @@
 | Phase 4 | Web & Mobile PWA Interface (Multi-Language) | ✅ Completed |
 | Phase 5 | Attachments (`local` + `S3/R2`) & Web Push Notifications | ✅ Completed |
 | Phase 6 | Production Docker Packaging, Releases & E2E Verification | ✅ Completed |
-| Phase 7 | Agent-Agnostic Model Tiers & Run Observability | 🔜 Next |
+| Phase 7 | Agent-Agnostic Model Tiers & Run Observability | ✅ Completed |
 
 ---
 
@@ -69,14 +69,17 @@
 
 ---
 
-## Next Up (Phase 7)
-1. Task-level `model_tier` (`default`, `fast`, `balanced`, `deep`) with admin-configurable workspace default tier
-2. Per-runner (`agy` & `claude`) tier-to-model mapping with local config overrides and backwards compatibility
-3. Persist and display the resolved model per run in `task_runs` + Turkish/Latin branch slug transliteration
+## Completed in Phase 7
+- [x] Shared protocol & slug transliteration (`internal/protocol/types.go`, `ws.go`, `slug.go`): added `ModelTier`, `TierModelSpec`, `RunnerTierMap`, `WorkspaceSettings` with built-in defaults (`agy`: `gemini-helium`/`gemini-4-neon`/`gemini-4-carbon` @ `high`; `claude`: `haiku`/`sonnet`/`opus` @ `high`), `settings.updated` WS event, removed `model` from `RepoBindingConfig`, and added pure-Go Turkish/Latin transliteration (`Slugify`)
+- [x] SQLite migration & centralized server settings (`003_model_tiers.sql`, `store/settings.go`, `handlers_settings.go`, `store/tasks.go`): added `tasks.model_tier` and `task_runs.{model_tier,model,effort}`, admin-managed `GET`/`PATCH /api/settings` with live `settings.updated` broadcast, atomic server-side tier/model/effort resolution in `ClaimNextTask`, live run model refinement in `UpdateTaskByWorker`, and workspace settings in `/api/worker/whoami`
+- [x] CLI runners, daemon, worktree & commands (`internal/cli/runner/`, `daemon/`, `worktree/manager.go`, `commands.go`): added `--effort` flag support with `extra_args` deduplication and live `OnModel` capture across `agy` and `claude`, passed server-resolved model/effort through `ExecutionContext` and `RunnerExecutor`, removed `--model` from `aptask init`, displayed workspace tier mappings in `aptask status`, and enabled Turkish/Latin transliteration in `BuildBranchName`
+- [x] Web & Mobile PWA (`web/src/`): added **Workspace Settings** (Default Model Tier + per-runner `agy`/`claude` model & effort editor with Reset to defaults and admin-only protection) at the top of the **Settings** view, 4-option `Model tier` pickers in `CreateTaskModal` and `TaskDetailDrawer`, compact `ModelTierBadge` on board cards when non-default, model/tier/effort pills in active run banner and **Runs** tab, live `settings.updated` WS sync, and full 4-locale (`en`/`tr`/`de`/`es`) translations
+- [x] Verified with `go vet`, `go test -race ./...`, `npm run build` (`tsc -b && vite build`), Linux `amd64` cross-compilation, and live `agy` (`--model gemini-helium --effort high`) + `claude` (`--model haiku --effort high`) CLI smoke tests
 
 ---
 
 ## Session Changelog
+- **2026-12-31 (Phase 7):** Implemented centralized workspace-level model & effort tiers (`default`/`fast`/`balanced`/`deep`), admin-editable Workspace Settings in the Settings view (`GET`/`PATCH /api/settings` + `settings.updated` WS), removed per-repo `.aptask.json` `model` drift, added `task_runs` model/tier/effort observability with live CLI `stream-json` model capture, and added Turkish/Latin transliteration for clean git branch and project/component slugs.
 - **2026-12-30 (Post-v0.1.0 Production Polish, v0.1.1–v0.1.4):** Fixed `aptask init` interactive prompt timeout (`v0.1.1`); added self-updating `aptask update` / `upgrade` with build-time `ReleaseRepo` injection (`v0.1.2`); hardened worktree cleanup on task deletion, setup failure, branch collision, and FVM detection (`v0.1.3`); fixed iOS standalone PWA safe-area insets, long path wrapping, and added one-time standalone PWA push opt-in prompt; implemented bidirectional AI worker attachment uploads (`POST /api/worker/tasks/{id}/attachments`, `aptask-result.attachments`, `.aptask/outputs/` auto-discovery) (`v0.1.4`).
 - **2026-12-30 (Phase 6):** Hardened `aptask-server` for production (injectable version `ldflags`, `-healthcheck`, `503` degraded health, JSON `/api/*` 404, SPA cache headers), finalized multi-arch `Dockerfile` + `docker-compose.yml` (`default`/`backup`/`restore` Litestream profiles), added GoReleaser + GitHub Releases + GHCR multi-arch release workflow + `scripts/install.sh` + `docs/DEPLOYMENT.md`, and verified live end-to-end via Docker and real git repositories with `agy` (fixing live `agy 1.6.4` `-p=<prompt>` flag order & `event`/`step_update`/`result` stream-json parsing) and `claude`.
 - **2026-12-30 (Phase 5):** Implemented pluggable `local` + pure-Go SigV4 `s3` (Cloudflare R2/S3/MinIO) attachment storage, secure attachment REST APIs with cascading storage cleanup, VAPID Web Push key persistence & async notification dispatcher (`needs_input`/`in_review`/`failed`), CLI `.aptask/attachments/` worktree sync & prompt injection, and PWA clipboard paste / gallery / camera / Lightbox / Web Push controls across all 4 locales (`en`/`tr`/`de`/`es`), verified with `go vet`, `go test -race`, `npm run build`, and Linux cross-compilation.

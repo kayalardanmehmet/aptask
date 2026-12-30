@@ -18,6 +18,7 @@ import type { Project, Task, TaskStatus } from '../types/api';
 import {
   ComponentTag,
   getStatusDotColor,
+  ModelTierBadge,
   PriorityBadge,
   RunnerBadge,
 } from './ui/Badges';
@@ -616,6 +617,9 @@ export function BoardView({ project, onSelectTask, onOpenCreateTask }: BoardView
                               {/* Row 3: Footer metadata */}
                               <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
                                 <div className="flex items-center gap-1.5 min-w-0">
+                                  {task.model_tier && task.model_tier !== 'default' && (
+                                    <ModelTierBadge tier={task.model_tier} compact />
+                                  )}
                                   {task.runner_type && <RunnerBadge runner={task.runner_type} />}
                                   {task.pr_url ? (
                                     <span
@@ -748,6 +752,9 @@ export function BoardView({ project, onSelectTask, onOpenCreateTask }: BoardView
                               </span>
                               {compName && <ComponentTag name={compName} />}
                               <PriorityBadge priority={task.priority} showLabel={false} />
+                              {task.model_tier && task.model_tier !== 'default' && (
+                                <ModelTierBadge tier={task.model_tier} compact />
+                              )}
                               {task.runner_type && <RunnerBadge runner={task.runner_type} />}
                               {workerName && (
                                 <span className="text-xs" style={{ color: 'var(--text-muted)' }}>

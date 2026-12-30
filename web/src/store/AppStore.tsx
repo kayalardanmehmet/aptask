@@ -15,6 +15,7 @@ import type {
   AttachmentDeletedEventPayload,
   CommentCreatedEventPayload,
   Project,
+  SettingsUpdatedEventPayload,
   Task,
   TaskDetail,
   TaskLog,
@@ -23,8 +24,25 @@ import type {
   User,
   Worker,
   WorkerStatusEventPayload,
+  WorkspaceSettings,
   WSEnvelope,
 } from '../types/api';
+
+const FALLBACK_WORKSPACE_SETTINGS: WorkspaceSettings = {
+  default_model_tier: 'balanced',
+  runner_tiers: {
+    agy: {
+      fast: { model: 'gemini-helium', effort: 'high' },
+      balanced: { model: 'gemini-4-neon', effort: 'high' },
+      deep: { model: 'gemini-4-carbon', effort: 'high' },
+    },
+    claude: {
+      fast: { model: 'haiku', effort: 'high' },
+      balanced: { model: 'sonnet', effort: 'high' },
+      deep: { model: 'opus', effort: 'high' },
+    },
+  },
+};
 
 export interface ToastItem {
   id: string;
@@ -44,6 +62,8 @@ interface AppStoreValue {
   tasksLoading: boolean;
   workers: Worker[];
   users: User[];
+  workspaceSettings: WorkspaceSettings;
+  workspaceSettingDefaults: WorkspaceSettings;
 
   openTaskId: string | null;
   openTaskDetail: TaskDetail | null;
@@ -63,6 +83,8 @@ interface AppStoreValue {
   refreshTasks: (projectId?: string | null) => Promise<void>;
   refreshWorkers: () => Promise<void>;
   refreshUsers: () => Promise<void>;
+  refreshWorkspaceSettings: () => Promise<void>;
+  setWorkspaceSettingsLocal: (settings: WorkspaceSettings) => void;
   upsertTaskLocal: (task: Task) => void;
   removeTaskLocal: (taskId: string) => void;
 }
@@ -107,6 +129,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [tasksLoading, setTasksLoading] = useState(false);
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings>(
+    FALLBACK_WORKSPACE_SETTINGS
+  );
+  const [workspaceSettingDefaults, setWorkspaceSettingDefaults] = useState<WorkspaceSettings>(
+    FALLBACK_WORKSPACE_SETTINGS
+  );
 
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [openTaskDetail, setOpenTaskDetail] = useState<TaskDetail | null>(null);
@@ -168,6 +196,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const refreshUsers = useCallback(async () => {
     const list = await api.listUsers();
     setUsers(list);
+  }, []);
+
+  const refreshWorkspaceSettings = useCallback(async () => {
+    const res = await api.getWorkspaceSettings();
+    if (res.settings) setWorkspaceSettings(res.settings);
+    if (res.defaults) setWorkspaceSettingDefaults(res.defaults);
+  }, []);
+
+  const setWorkspaceSettingsLocal = useCallback((settings: WorkspaceSettings) => {
+    setWorkspaceSettings(settings);
   }, []);
 
   const refreshTasks = useCallback(async (projectId?: string | null) => {
@@ -271,7 +309,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     if (!user) return;
     let active = true;
     setWorkspaceLoading(true);
-    Promise.all([refreshProjects(), refreshWorkers(), refreshUsers()])
+    Promise.all([refreshProjects(), refreshWorkers(), refreshUsers(), refreshWorkspaceSettings()])
       .catch(() => {
         // Individual endpoints handle errors on retry.
       })
@@ -282,7 +320,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [user, refreshProjects, refreshWorkers, refreshUsers]);
+  }, [user, refreshProjects, refreshWorkers, refreshUsers, refreshWorkspaceSettings]);
 
   // Load project tasks when active project changes.
   useEffect(() => {
@@ -375,6 +413,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           });
           break;
         }
+        case 'settings.updated': {
+          const payload = env.payload as SettingsUpdatedEventPayload | undefined;
+          if (!payload?.settings) return;
+          setWorkspaceSettings(payload.settings);
+          break;
+        }
         case 'worker.status_changed': {
           const payload = env.payload as WorkerStatusEventPayload | undefined;
           if (!payload?.worker_id) return;
@@ -411,6 +455,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       onReconnect: () => {
         refreshProjects().catch(() => {});
         refreshWorkers().catch(() => {});
+        refreshWorkspaceSettings().catch(() => {});
         refreshTasks(activeProjectIdRef.current).catch(() => {});
         if (openTaskIdRef.current) {
           loadOpenTask(openTaskIdRef.current, true).catch(() => {});
@@ -419,7 +464,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     });
     client.start();
     return () => client.stop();
-  }, [user, refreshProjects, refreshWorkers, refreshTasks, loadOpenTask]);
+  }, [user, refreshProjects, refreshWorkers, refreshWorkspaceSettings, refreshTasks, loadOpenTask]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     const res = await api.login(email, password);
@@ -475,6 +520,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         tasksLoading,
         workers,
         users,
+        workspaceSettings,
+        workspaceSettingDefaults,
         openTaskId,
         openTaskDetail,
         openTaskLoading,
@@ -491,6 +538,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         refreshTasks,
         refreshWorkers,
         refreshUsers,
+        refreshWorkspaceSettings,
+        setWorkspaceSettingsLocal,
         upsertTaskLocal,
         removeTaskLocal,
       }}

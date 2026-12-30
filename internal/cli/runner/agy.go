@@ -37,8 +37,11 @@ func (r *AgyRunner) buildArgs(req RunRequest) []string {
 	if sid := strings.TrimSpace(req.SessionID); sid != "" {
 		args = append(args, "--conversation", sid)
 	}
-	if model := strings.TrimSpace(req.Model); model != "" {
+	if model := strings.TrimSpace(req.Model); model != "" && !hasCLIFlag(req.ExtraArgs, "--model") {
 		args = append(args, "--model", model)
+	}
+	if effort := strings.ToLower(strings.TrimSpace(req.Effort)); effort != "" && !hasCLIFlag(req.ExtraArgs, "--effort") {
+		args = append(args, "--effort", effort)
 	}
 	if len(req.ExtraArgs) > 0 {
 		args = append(args, req.ExtraArgs...)
@@ -62,12 +65,21 @@ func (r *AgyRunner) Run(ctx context.Context, req RunRequest) (RunResult, error) 
 		cmd.Env = append(os.Environ(), req.Env...)
 	}
 
-	emitLog(req.Log, "system", fmt.Sprintf("Launching agy CLI (resume=%v)", strings.TrimSpace(req.SessionID) != ""))
+	launchMsg := fmt.Sprintf("Launching agy CLI (resume=%v", strings.TrimSpace(req.SessionID) != "")
+	if m := strings.TrimSpace(req.Model); m != "" {
+		launchMsg += ", model=" + m
+	}
+	if e := strings.ToLower(strings.TrimSpace(req.Effort)); e != "" {
+		launchMsg += ", effort=" + e
+	}
+	launchMsg += ")"
+	emitLog(req.Log, "system", launchMsg)
 
 	state := &agyStreamState{
 		sessionID:   strings.TrimSpace(req.SessionID),
 		logFn:       req.Log,
 		onSessionID: req.OnSessionID,
+		onModel:     req.OnModel,
 		textBuf:     newLineBuffer("stdout", req.Log),
 	}
 
@@ -88,6 +100,7 @@ func (r *AgyRunner) Run(ctx context.Context, req RunRequest) (RunResult, error) 
 
 	res := RunResult{
 		SessionID: state.sessionID,
+		Model:     state.model,
 		ExitCode:  proc.ExitCode,
 		FinalText: finalText,
 		Cancelled: proc.Cancelled,
@@ -140,8 +153,11 @@ func (r *AgyRunner) AttachCommand(workDir, sessionID string, extraArgs []string)
 type agyStreamState struct {
 	sessionID       string
 	reportedSession string
+	model           string
+	reportedModel   string
 	logFn           func(stream, content string)
 	onSessionID     func(string)
+	onModel         func(string)
 	textBuf         *lineBuffer
 	accumulatedText strings.Builder
 	finalResultText string
@@ -149,6 +165,20 @@ type agyStreamState struct {
 	streamErr       string
 	costUSD         float64
 	seenSteps       map[int]string
+}
+
+func (s *agyStreamState) recordModel(model string) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return
+	}
+	s.model = model
+	if s.reportedModel != model {
+		s.reportedModel = model
+		if s.onModel != nil {
+			s.onModel(model)
+		}
+	}
 }
 
 func (s *agyStreamState) recordSession(id string) {
@@ -191,6 +221,7 @@ func (s *agyStreamState) handleLine(line string) {
 		Type       string          `json:"type"`
 		Subtype    string          `json:"subtype"`
 		Model      string          `json:"model"`
+		Init       json.RawMessage `json:"init"`
 		Text       string          `json:"text"`
 		Content    json.RawMessage `json:"content"`
 		Delta      json.RawMessage `json:"delta"`
@@ -214,13 +245,25 @@ func (s *agyStreamState) handleLine(line string) {
 	}
 	switch evType {
 	case "init", "system":
+		model := strings.TrimSpace(ev.Model)
+		if model == "" && len(ev.Init) > 0 {
+			var initObj struct {
+				Model string `json:"model"`
+			}
+			if err := json.Unmarshal(ev.Init, &initObj); err == nil {
+				model = strings.TrimSpace(initObj.Model)
+			}
+		}
+		if model != "" {
+			s.recordModel(model)
+		}
 		if ev.Subtype == "" || ev.Subtype == "init" {
 			info := "agy session initialized"
 			if s.sessionID != "" {
 				info += " (" + s.sessionID + ")"
 			}
-			if ev.Model != "" {
-				info += " model=" + ev.Model
+			if model != "" {
+				info += " model=" + model
 			}
 			emitLog(s.logFn, "system", info)
 		}
@@ -279,6 +322,7 @@ func (s *agyStreamState) handleLine(line string) {
 		} else if len(ev.Result) > 0 {
 			var resObj struct {
 				ConversationID  string          `json:"conversation_id"`
+				Model           string          `json:"model"`
 				Status          string          `json:"status"`
 				Response        string          `json:"response"`
 				Text            string          `json:"text"`
@@ -292,6 +336,9 @@ func (s *agyStreamState) handleLine(line string) {
 			if err := json.Unmarshal(ev.Result, &resObj); err == nil {
 				if resObj.ConversationID != "" {
 					s.recordSession(resObj.ConversationID)
+				}
+				if resObj.Model != "" {
+					s.recordModel(resObj.Model)
 				}
 				if resObj.CostUSD > 0 {
 					s.costUSD = resObj.CostUSD

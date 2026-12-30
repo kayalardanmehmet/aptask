@@ -104,6 +104,10 @@ type AttachmentDeletedPayload struct {
 	AttachmentID string `json:"attachment_id"`
 }
 
+type SettingsUpdatedPayload struct {
+	Settings WorkspaceSettings `json:"settings"`
+}
+
 // Worker HTTP DTOs
 
 type ClaimTaskRequest struct {
@@ -111,12 +115,15 @@ type ClaimTaskRequest struct {
 }
 
 type ClaimTaskResponse struct {
-	Claimed     bool             `json:"claimed"`
-	Task        *Task            `json:"task,omitempty"`
-	Component   *Component       `json:"component,omitempty"`
-	Run         *TaskRun         `json:"run,omitempty"`
-	Comments    []TaskComment    `json:"comments,omitempty"`
-	Attachments []TaskAttachment `json:"attachments,omitempty"`
+	Claimed            bool             `json:"claimed"`
+	Task               *Task            `json:"task,omitempty"`
+	Component          *Component       `json:"component,omitempty"`
+	Run                *TaskRun         `json:"run,omitempty"`
+	Comments           []TaskComment    `json:"comments,omitempty"`
+	Attachments        []TaskAttachment `json:"attachments,omitempty"`
+	EffectiveModelTier ModelTier        `json:"effective_model_tier,omitempty"`
+	Model              string           `json:"model,omitempty"`
+	Effort             string           `json:"effort,omitempty"`
 }
 
 type WorkerTaskUpdateRequest struct {
@@ -124,6 +131,9 @@ type WorkerTaskUpdateRequest struct {
 	BranchName      *string     `json:"branch_name,omitempty"`
 	PRURL           *string     `json:"pr_url,omitempty"`
 	AISessionID     *string     `json:"ai_session_id,omitempty"`
+	ModelTier       *ModelTier  `json:"model_tier,omitempty"`
+	Model           *string     `json:"model,omitempty"`
+	Effort          *string     `json:"effort,omitempty"`
 	Status          *TaskStatus `json:"status,omitempty"`
 	ResultSummary   *string     `json:"result_summary,omitempty"`
 	PendingQuestion *string     `json:"pending_question,omitempty"`

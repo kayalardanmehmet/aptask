@@ -12,12 +12,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"aptask/internal/protocol"
 )
 
 //go:embed migrations/*.sql
@@ -159,17 +160,9 @@ func HashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-var nonAlnumRe = regexp.MustCompile(`[^a-z0-9]+`)
-
-// Slugify produces a lowercase URL/branch-safe slug from an arbitrary string.
+// Slugify produces a lowercase URL/branch-safe slug with Turkish/Latin transliteration.
 func Slugify(input string) string {
-	s := strings.ToLower(strings.TrimSpace(input))
-	s = nonAlnumRe.ReplaceAllString(s, "-")
-	s = strings.Trim(s, "-")
-	if s == "" {
-		return "item"
-	}
-	return s
+	return protocol.Slugify(input, 0, "item")
 }
 
 func isUniqueConstraintErr(err error) bool {

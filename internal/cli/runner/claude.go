@@ -40,8 +40,11 @@ func (r *ClaudeRunner) buildArgs(req RunRequest) []string {
 	} else if sys := strings.TrimSpace(req.SystemPrompt); sys != "" {
 		args = append(args, "--append-system-prompt", sys)
 	}
-	if model := strings.TrimSpace(req.Model); model != "" {
+	if model := strings.TrimSpace(req.Model); model != "" && !hasCLIFlag(req.ExtraArgs, "--model") {
 		args = append(args, "--model", model)
+	}
+	if effort := strings.ToLower(strings.TrimSpace(req.Effort)); effort != "" && effort != "none" && !hasCLIFlag(req.ExtraArgs, "--effort") {
+		args = append(args, "--effort", effort)
 	}
 	if len(req.ExtraArgs) > 0 {
 		args = append(args, req.ExtraArgs...)
@@ -60,12 +63,21 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunResult, erro
 		cmd.Env = append(os.Environ(), req.Env...)
 	}
 
-	emitLog(req.Log, "system", fmt.Sprintf("Launching claude CLI (resume=%v)", strings.TrimSpace(req.SessionID) != ""))
+	launchMsg := fmt.Sprintf("Launching claude CLI (resume=%v", strings.TrimSpace(req.SessionID) != "")
+	if m := strings.TrimSpace(req.Model); m != "" {
+		launchMsg += ", model=" + m
+	}
+	if e := strings.ToLower(strings.TrimSpace(req.Effort)); e != "" && e != "none" {
+		launchMsg += ", effort=" + e
+	}
+	launchMsg += ")"
+	emitLog(req.Log, "system", launchMsg)
 
 	state := &claudeStreamState{
 		sessionID:   strings.TrimSpace(req.SessionID),
 		logFn:       req.Log,
 		onSessionID: req.OnSessionID,
+		onModel:     req.OnModel,
 		textBuf:     newLineBuffer("stdout", req.Log),
 	}
 
@@ -86,6 +98,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunResult, erro
 
 	res := RunResult{
 		SessionID: state.sessionID,
+		Model:     state.model,
 		ExitCode:  proc.ExitCode,
 		FinalText: finalText,
 		Cancelled: proc.Cancelled,
@@ -135,14 +148,31 @@ func (r *ClaudeRunner) AttachCommand(workDir, sessionID string, extraArgs []stri
 type claudeStreamState struct {
 	sessionID       string
 	reportedSession string
+	model           string
+	reportedModel   string
 	logFn           func(stream, content string)
 	onSessionID     func(string)
+	onModel         func(string)
 	textBuf         *lineBuffer
 	accumulatedText strings.Builder
 	finalResultText string
 	resultIsError   bool
 	streamErr       string
 	costUSD         float64
+}
+
+func (s *claudeStreamState) recordModel(model string) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return
+	}
+	s.model = model
+	if s.reportedModel != model {
+		s.reportedModel = model
+		if s.onModel != nil {
+			s.onModel(model)
+		}
+	}
 }
 
 func (s *claudeStreamState) recordSession(id string) {
@@ -209,6 +239,9 @@ func (s *claudeStreamState) handleLine(line string) {
 
 	switch ev.Type {
 	case "system":
+		if ev.Model != "" {
+			s.recordModel(ev.Model)
+		}
 		if ev.Subtype == "init" {
 			info := "claude session initialized"
 			if s.sessionID != "" {

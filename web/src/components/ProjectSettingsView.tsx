@@ -1,23 +1,76 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { GitBranch, Plus, Save } from 'lucide-react';
+import { GitBranch, Plus, RotateCcw, Save } from 'lucide-react';
 import * as api from '../lib/api';
 import { useI18n } from '../i18n';
 import { useAppStore } from '../store/AppStore';
-import type { ComponentItem, Project } from '../types/api';
+import type {
+  ComponentItem,
+  ConcreteModelTier,
+  Project,
+  ReasoningEffort,
+  RunnerTierMap,
+  RunnerType,
+  WorkspaceSettings,
+} from '../types/api';
+import { ModelTierBadge, RunnerBadge } from './ui/Badges';
 import { ConfirmInline } from './ui/ConfirmInline';
 import { CopyButton } from './ui/CopyButton';
 
 interface ProjectSettingsViewProps {
-  project: Project;
+  project: Project | null;
   onProjectDeleted: () => void;
+}
+
+const CONCRETE_TIERS: ConcreteModelTier[] = ['fast', 'balanced', 'deep'];
+const RUNNERS: RunnerType[] = ['agy', 'claude'];
+const EFFORT_OPTIONS: { value: ReasoningEffort; key: 'effortOption_default' | 'effortOption_none' | 'effortOption_low' | 'effortOption_medium' | 'effortOption_high' | 'effortOption_xhigh' | 'effortOption_max' }[] = [
+  { value: '', key: 'effortOption_default' },
+  { value: 'none', key: 'effortOption_none' },
+  { value: 'low', key: 'effortOption_low' },
+  { value: 'medium', key: 'effortOption_medium' },
+  { value: 'high', key: 'effortOption_high' },
+  { value: 'xhigh', key: 'effortOption_xhigh' },
+  { value: 'max', key: 'effortOption_max' },
+];
+
+function cloneWorkspaceSettings(ws: WorkspaceSettings): WorkspaceSettings {
+  return {
+    default_model_tier: ws.default_model_tier,
+    runner_tiers: {
+      agy: {
+        fast: { ...ws.runner_tiers.agy.fast },
+        balanced: { ...ws.runner_tiers.agy.balanced },
+        deep: { ...ws.runner_tiers.agy.deep },
+      },
+      claude: {
+        fast: { ...ws.runner_tiers.claude.fast },
+        balanced: { ...ws.runner_tiers.claude.balanced },
+        deep: { ...ws.runner_tiers.claude.deep },
+      },
+    },
+  };
 }
 
 export function ProjectSettingsView({ project, onProjectDeleted }: ProjectSettingsViewProps) {
   const { t } = useI18n();
-  const { workers, refreshProjects, pushToast } = useAppStore();
+  const {
+    user,
+    workers,
+    workspaceSettings,
+    workspaceSettingDefaults,
+    setWorkspaceSettingsLocal,
+    refreshProjects,
+    pushToast,
+  } = useAppStore();
 
-  const [projName, setProjName] = useState(project.name);
-  const [projDesc, setProjDesc] = useState(project.description);
+  const isAdmin = user?.role === 'admin';
+  const [wsDraft, setWsDraft] = useState<WorkspaceSettings>(() =>
+    cloneWorkspaceSettings(workspaceSettings)
+  );
+  const [savingWs, setSavingWs] = useState(false);
+
+  const [projName, setProjName] = useState(project?.name ?? '');
+  const [projDesc, setProjDesc] = useState(project?.description ?? '');
   const [savingProj, setSavingProj] = useState(false);
 
   // Add component form
@@ -36,15 +89,77 @@ export function ProjectSettingsView({ project, onProjectDeleted }: ProjectSettin
   const [savingEditComp, setSavingEditComp] = useState(false);
 
   useEffect(() => {
-    setProjName(project.name);
-    setProjDesc(project.description);
+    setWsDraft(cloneWorkspaceSettings(workspaceSettings));
+  }, [workspaceSettings]);
+
+  useEffect(() => {
+    setProjName(project?.name ?? '');
+    setProjDesc(project?.description ?? '');
     setEditingCompId(null);
     setAddingComp(false);
-  }, [project.id, project.name, project.description]);
+  }, [project?.id, project?.name, project?.description]);
+
+  const updateRunnerTierField = (
+    runner: RunnerType,
+    tier: ConcreteModelTier,
+    field: 'model' | 'effort',
+    value: string
+  ) => {
+    setWsDraft((prev) => ({
+      ...prev,
+      runner_tiers: {
+        ...prev.runner_tiers,
+        [runner]: {
+          ...prev.runner_tiers[runner],
+          [tier]: {
+            ...prev.runner_tiers[runner][tier],
+            [field]: value,
+          },
+        } as RunnerTierMap,
+      },
+    }));
+  };
+
+  const handleSaveWorkspaceSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    setSavingWs(true);
+    try {
+      const res = await api.updateWorkspaceSettings({
+        default_model_tier: wsDraft.default_model_tier,
+        runner_tiers: wsDraft.runner_tiers,
+      });
+      setWorkspaceSettingsLocal(res.settings);
+      pushToast(t('workspaceSettingsSavedToast'), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : t('unknownError'), 'error');
+    } finally {
+      setSavingWs(false);
+    }
+  };
+
+  const handleResetWorkspaceDefaults = async () => {
+    if (!isAdmin) return;
+    setSavingWs(true);
+    try {
+      const defaults = cloneWorkspaceSettings(workspaceSettingDefaults);
+      const res = await api.updateWorkspaceSettings({
+        default_model_tier: defaults.default_model_tier,
+        runner_tiers: defaults.runner_tiers,
+      });
+      setWorkspaceSettingsLocal(res.settings);
+      setWsDraft(cloneWorkspaceSettings(res.settings));
+      pushToast(t('workspaceSettingsResetToast'), 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : t('unknownError'), 'error');
+    } finally {
+      setSavingWs(false);
+    }
+  };
 
   const handleSaveProject = async (e: FormEvent) => {
     e.preventDefault();
-    if (!projName.trim()) return;
+    if (!project || !projName.trim()) return;
     setSavingProj(true);
     try {
       await api.updateProject(project.id, {
@@ -62,7 +177,7 @@ export function ProjectSettingsView({ project, onProjectDeleted }: ProjectSettin
 
   const handleAddComponent = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newCompName.trim()) return;
+    if (!project || !newCompName.trim()) return;
     setSavingNewComp(true);
     try {
       const comp = await api.createComponent(project.id, {
@@ -123,6 +238,7 @@ export function ProjectSettingsView({ project, onProjectDeleted }: ProjectSettin
   };
 
   const handleDeleteProject = async () => {
+    if (!project) return;
     const name = project.name;
     try {
       await api.deleteProject(project.id);
@@ -139,12 +255,210 @@ export function ProjectSettingsView({ project, onProjectDeleted }: ProjectSettin
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 pb-24 lg:pb-12 space-y-8">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">{t('settingsTitle')}</h1>
-        <p className="mt-1 text-sm" style={{ color: 'var(--text-secondary)' }}>
-          {t('settingsSubtitle')}
-        </p>
-      </div>
+      {/* Workspace Settings (Global, above Project Settings) */}
+      <section className="space-y-4">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">{t('workspaceSettingsHeading')}</h1>
+          <p className="mt-1 text-sm" style={{ color: 'var(--text-secondary)' }}>
+            {t('workspaceSettingsSubtitle')}
+          </p>
+        </div>
+
+        <form
+          onSubmit={handleSaveWorkspaceSettings}
+          className="rounded-2xl border p-5 space-y-5"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        >
+          {/* Default Model Tier */}
+          <div>
+            <span
+              className="block text-xs font-semibold mb-2"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {t('defaultModelTierLabel')}
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {CONCRETE_TIERS.map((tier) => {
+                const active = wsDraft.default_model_tier === tier;
+                return (
+                  <button
+                    key={tier}
+                    type="button"
+                    disabled={!isAdmin || savingWs}
+                    onClick={() =>
+                      setWsDraft((prev) => ({ ...prev, default_model_tier: tier }))
+                    }
+                    className="rounded-xl border p-3 text-left transition-colors disabled:cursor-default"
+                    style={
+                      active
+                        ? {
+                            backgroundColor: 'var(--accent-soft)',
+                            borderColor: 'var(--accent)',
+                          }
+                        : {
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-subtle)',
+                          }
+                    }
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="text-sm font-semibold"
+                        style={{
+                          color: active ? 'var(--accent-text)' : 'var(--text-primary)',
+                        }}
+                      >
+                        {t(`modelTier_${tier}`)}
+                      </span>
+                      <ModelTierBadge tier={tier} compact />
+                    </div>
+                    <p
+                      className="mt-1 text-xs leading-snug"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {t(`modelTierDesc_${tier}`)}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Runner Model & Effort Mappings */}
+          <div className="pt-4 border-t space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div>
+              <h2 className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                {t('runnerTierMappingsHeading')}
+              </h2>
+              <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+                {t('runnerTierMappingsHint')}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3.5">
+              {RUNNERS.map((runner) => {
+                const tierMap = wsDraft.runner_tiers[runner];
+                return (
+                  <div
+                    key={runner}
+                    className="rounded-xl border p-3.5 space-y-2.5"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <RunnerBadge runner={runner} />
+                      <div
+                        className="hidden sm:grid sm:grid-cols-[96px_1fr_132px] gap-2 flex-1 max-w-xl text-[11px] font-medium"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <span />
+                        <span>{t('modelColumnLabel')}</span>
+                        <span>{t('effortColumnLabel')}</span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      {CONCRETE_TIERS.map((tier) => {
+                        const spec = tierMap[tier];
+                        return (
+                          <div
+                            key={tier}
+                            className="grid grid-cols-1 sm:grid-cols-[96px_1fr_132px] gap-2 items-center"
+                          >
+                            <div>
+                              <ModelTierBadge tier={tier} />
+                            </div>
+                            <input
+                              type="text"
+                              aria-label={`${runner} ${tier} ${t('modelColumnLabel')}`}
+                              disabled={!isAdmin || savingWs}
+                              value={spec.model}
+                              onChange={(e) =>
+                                updateRunnerTierField(runner, tier, 'model', e.target.value)
+                              }
+                              className="w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs disabled:opacity-75"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            />
+                            <select
+                              aria-label={`${runner} ${tier} ${t('effortColumnLabel')}`}
+                              disabled={!isAdmin || savingWs}
+                              value={spec.effort}
+                              onChange={(e) =>
+                                updateRunnerTierField(runner, tier, 'effort', e.target.value)
+                              }
+                              className="w-full rounded-lg border px-2 py-1.5 text-xs font-medium disabled:opacity-75"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              {EFFORT_OPTIONS.filter(
+                                (opt) => !(runner === 'claude' && opt.value === 'none')
+                              ).map((opt) => (
+                                <option key={opt.value || 'default'} value={opt.value}>
+                                  {t(opt.key)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {isAdmin ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <button
+                type="button"
+                disabled={savingWs}
+                onClick={handleResetWorkspaceDefaults}
+                className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium disabled:opacity-50"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-secondary)',
+                  backgroundColor: 'var(--bg-surface)',
+                }}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{t('resetDefaultsButton')}</span>
+              </button>
+              <button
+                type="submit"
+                disabled={savingWs}
+                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+              >
+                <Save className="w-4 h-4" />
+                <span>{savingWs ? t('saving') : t('save')}</span>
+              </button>
+            </div>
+          ) : (
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              {t('workspaceSettingsAdminHint')}
+            </p>
+          )}
+        </form>
+      </section>
+
+      {project && (
+        <>
+          <div className="pt-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <h2 className="text-lg font-semibold tracking-tight">{t('settingsTitle')}</h2>
+            <p className="mt-1 text-sm" style={{ color: 'var(--text-secondary)' }}>
+              {t('settingsSubtitle')}
+            </p>
+          </div>
 
       {/* Project Details */}
       <section className="space-y-3">
@@ -513,6 +827,8 @@ export function ProjectSettingsView({ project, onProjectDeleted }: ProjectSettin
           />
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 }

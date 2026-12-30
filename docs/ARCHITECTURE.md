@@ -87,15 +87,16 @@ Uses pure-Go SQLite (`modernc.org/sqlite`) with `PRAGMA journal_mode=WAL` and `P
 - **`worker_bindings`**: `id`, `worker_id`, `component_id`, `runner_type` (`agy`/`claude`), `local_path`, `updated_at`
 - **`tasks`**:
   - `id`, `seq_num` (human-friendly per-project number, e.g. `#42`), `project_id`, `component_id`
-  - `title`, `description`, `status`, `priority`
+  - `title`, `description`, `status`, `priority`, `model_tier` (`default`/`fast`/`balanced`/`deep`)
   - `created_by`, `assigned_worker_id` (nullable), `claimed_by_worker_id` (nullable)
   - `branch_name`, `pr_url`, `ai_session_id`, `runner_type`, `result_summary`, `pending_question`
   - `created_at`, `updated_at`, `started_at`, `completed_at`
 - **`task_comments`**: `id`, `task_id`, `author_type` (`user`/`ai`/`system`), `author_id`, `body`, `triggers_resume` (bool), `created_at`
 - **`task_attachments`**: `id`, `task_id`, `comment_id` (nullable), `file_name`, `mime_type`, `size_bytes`, `storage_key`, `created_at`
-- **`task_runs`**: `id`, `task_id`, `worker_id`, `runner_type`, `ai_session_id`, `status`, `exit_code`, `started_at`, `finished_at`
+- **`task_runs`**: `id`, `task_id`, `worker_id`, `runner_type`, `model_tier`, `model`, `effort`, `ai_session_id`, `status`, `exit_code`, `started_at`, `finished_at`
 - **`task_logs`**: `id`, `run_id`, `task_id`, `stream` (`step`/`stdout`/`stderr`/`system`), `content`, `created_at`
 - **`push_subscriptions`**: `id`, `user_id`, `endpoint`, `p256dh`, `auth`, `user_agent`, `created_at`
+- **`server_settings`**: `key`, `value`, `updated_at` (VAPID keypair, `default_model_tier`, and centralized `runner_tiers` model/effort mappings)
 
 ---
 
@@ -114,7 +115,7 @@ To guarantee 30-second zero-cloud self-hosting while supporting cloud object sto
    - `Worker -> Server`: `worker.hello`, `worker.heartbeat`, `task.log_batch`
    - **Atomic Task Claiming:** When notified (or on reconnect), workers claim tasks via an atomic SQLite transaction (`POST /api/worker/tasks/claim`) preventing race conditions when multiple workers watch the same component.
 2. **Web Client Channel (`/api/ws/client`):** Authenticated via session cookie/token.
-   - `Server -> PWA`: `task.updated`, `task.log_appended`, `worker.status_changed`, `comment.created`
+   - `Server -> PWA`: `task.updated`, `task.log_appended`, `worker.status_changed`, `comment.created`, `attachment.created`, `attachment.deleted`, `settings.updated`
 
 ---
 
@@ -124,7 +125,6 @@ To guarantee 30-second zero-cloud self-hosting while supporting cloud object sto
 {
   "component_id": "cmp_...",
   "runner": "agy",
-  "model": "",
   "extra_args": [],
   "base_branch": "main",
   "copy_files": [".env", ".env.local"],

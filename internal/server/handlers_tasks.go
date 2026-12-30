@@ -32,6 +32,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Description      string                `json:"description"`
 		Status           protocol.TaskStatus   `json:"status"`
 		Priority         protocol.TaskPriority `json:"priority"`
+		ModelTier        protocol.ModelTier    `json:"model_tier"`
 		AssignedWorkerID *string               `json:"assigned_worker_id"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -56,6 +57,13 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid priority")
 		return
 	}
+	if req.ModelTier == "" {
+		req.ModelTier = protocol.ModelTierDefault
+	}
+	if !req.ModelTier.IsValid() {
+		writeError(w, http.StatusBadRequest, "invalid model_tier")
+		return
+	}
 
 	if req.AssignedWorkerID != nil && strings.TrimSpace(*req.AssignedWorkerID) == "" {
 		req.AssignedWorkerID = nil
@@ -69,6 +77,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Description:      req.Description,
 		Status:           req.Status,
 		Priority:         req.Priority,
+		ModelTier:        req.ModelTier,
 		CreatedBy:        user.ID,
 		AssignedWorkerID: req.AssignedWorkerID,
 	})
@@ -107,6 +116,7 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		ComponentID      *string                `json:"component_id"`
 		Status           *protocol.TaskStatus   `json:"status"`
 		Priority         *protocol.TaskPriority `json:"priority"`
+		ModelTier        *protocol.ModelTier    `json:"model_tier"`
 		AssignedWorkerID *string                `json:"assigned_worker_id"`
 		ClearAssignee    bool                   `json:"clear_assignee"`
 	}
@@ -124,6 +134,10 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Priority != nil && !req.Priority.IsValid() {
 		writeError(w, http.StatusBadRequest, "invalid task priority")
+		return
+	}
+	if req.ModelTier != nil && !req.ModelTier.IsValid() {
+		writeError(w, http.StatusBadRequest, "invalid model_tier")
 		return
 	}
 	if req.AssignedWorkerID != nil && strings.TrimSpace(*req.AssignedWorkerID) == "" {
@@ -148,6 +162,7 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		ComponentID:      req.ComponentID,
 		Status:           req.Status,
 		Priority:         req.Priority,
+		ModelTier:        req.ModelTier,
 		AssignedWorkerID: req.AssignedWorkerID,
 		ClearAssignee:    req.ClearAssignee,
 	})

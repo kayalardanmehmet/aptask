@@ -20,14 +20,14 @@ import {
 import * as api from '../lib/api';
 import { formatDateTime, formatRelativeTime, formatTimeShort, useI18n } from '../i18n';
 import { useAppStore } from '../store/AppStore';
-import type { Project, TaskAttachment, TaskPriority, TaskStatus } from '../types/api';
+import type { ModelTier, Project, TaskAttachment, TaskPriority, TaskStatus } from '../types/api';
 import { AttachmentGallery } from './ui/AttachmentGallery';
 import {
   AttachmentPicker,
   extractFilesFromClipboard,
   MAX_ATTACHMENT_BYTES,
 } from './ui/AttachmentPicker';
-import { ComponentTag, RunnerBadge, StatusBadge } from './ui/Badges';
+import { ComponentTag, ModelTierBadge, RunnerBadge, StatusBadge } from './ui/Badges';
 import { ConfirmInline } from './ui/ConfirmInline';
 import { CopyButton } from './ui/CopyButton';
 import { Markdown } from './ui/Markdown';
@@ -52,6 +52,7 @@ const ALL_STATUSES: TaskStatus[] = [
 ];
 
 const ALL_PRIORITIES: TaskPriority[] = ['low', 'normal', 'high', 'urgent'];
+const ALL_MODEL_TIERS: ModelTier[] = ['default', 'fast', 'balanced', 'deep'];
 
 export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
   const { locale, t } = useI18n();
@@ -62,6 +63,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
     openTaskLogs,
     openTaskLogsLoading,
     workers,
+    workspaceSettings,
     upsertTaskLocal,
     removeTaskLocal,
     refreshOpenTask,
@@ -491,7 +493,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                     >
                       <div className="min-w-0">
                         <div
-                          className="text-sm font-medium flex items-center gap-2"
+                          className="text-sm font-medium flex flex-wrap items-center gap-2"
                           style={{ color: 'var(--status-progress-text)' }}
                         >
                           <span
@@ -504,6 +506,20 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                             })}
                           </span>
                           {task.runner_type && <RunnerBadge runner={task.runner_type} />}
+                          {runs[0]?.model_tier && <ModelTierBadge tier={runs[0].model_tier} compact />}
+                          {runs[0]?.model && (
+                            <span
+                              className="inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] leading-none"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {runs[0].model}
+                              {runs[0].effort ? ` · ${runs[0].effort}` : ''}
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs mt-0.5" style={{ color: 'var(--status-progress-text)', opacity: 0.85 }}>
                           {t('bannerRunningSubtitle')}
@@ -701,7 +717,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                 <div className="p-4 sm:p-6 space-y-6 pb-10">
                   {/* Compact Metadata Controls */}
                   <div
-                    className="grid grid-cols-2 sm:grid-cols-3 gap-3 rounded-xl border p-3.5"
+                    className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-xl border p-3.5"
                     style={{
                       backgroundColor: 'var(--bg-subtle)',
                       borderColor: 'var(--border-subtle)',
@@ -763,7 +779,39 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                       </select>
                     </div>
 
-                    <div className="col-span-2 sm:col-span-1">
+                    <div>
+                      <label
+                        htmlFor="detail-model-tier"
+                        className="block text-[11px] font-medium mb-1"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {t('metadataModelTier')}
+                      </label>
+                      <select
+                        id="detail-model-tier"
+                        disabled={savingMeta}
+                        value={task.model_tier || 'default'}
+                        onChange={(e) => patchTask({ model_tier: e.target.value as ModelTier })}
+                        className="w-full rounded-lg border px-2 py-1 text-xs font-medium"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {ALL_MODEL_TIERS.map((tier) => (
+                          <option key={tier} value={tier}>
+                            {tier === 'default'
+                              ? t('modelTierDefaultWithValue', {
+                                  tier: t(`modelTier_${workspaceSettings.default_model_tier}`),
+                                })
+                              : t(`modelTier_${tier}`)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
                       <label
                         htmlFor="detail-worker"
                         className="block text-[11px] font-medium mb-1"
@@ -796,7 +844,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                     </div>
 
                     {task.branch_name && (
-                      <div className="col-span-2 sm:col-span-3 pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <div className="col-span-2 sm:col-span-4 pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
                         <div className="flex items-center gap-1.5 min-w-0 text-xs">
                           <GitBranch className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                           <span className="font-mono truncate" style={{ color: 'var(--text-primary)' }}>
@@ -826,7 +874,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                     )}
 
                     {task.ai_session_id && (
-                      <div className="col-span-2 sm:col-span-3 pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <div className="col-span-2 sm:col-span-4 pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
                         <div className="flex items-center gap-1.5 min-w-0 text-xs">
                           <Terminal className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                           <span style={{ color: 'var(--text-muted)' }}>{t('metadataAttach')}:</span>
@@ -1278,8 +1326,22 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                             style={{ borderColor: 'var(--border-subtle)' }}
                           >
                             <div className="space-y-1 min-w-0">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <RunnerBadge runner={run.runner_type} />
+                                {run.model_tier && <ModelTierBadge tier={run.model_tier} compact />}
+                                {(run.model || run.effort) && (
+                                  <span
+                                    className="inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] leading-none"
+                                    style={{
+                                      backgroundColor: 'var(--bg-subtle)',
+                                      borderColor: 'var(--border-subtle)',
+                                      color: 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {run.model || 'default'}
+                                    {run.effort ? ` · ${run.effort}` : ''}
+                                  </span>
+                                )}
                                 <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
                                   {workerName}
                                 </span>

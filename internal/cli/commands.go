@@ -103,7 +103,6 @@ func RunInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs.SetOutput(stdout)
 	componentIDFlag := fs.String("component", "", "component ID to bind")
 	runnerFlag := fs.String("runner", "", "AI CLI runner (agy or claude)")
-	modelFlag := fs.String("model", "", "optional model override")
 	baseBranchFlag := fs.String("base-branch", "", "base git branch (default detected from repo)")
 	copyFilesFlag := fs.String("copy-files", "", "comma-separated files to copy into worktrees (e.g. .env,.env.local)")
 	setupCmdFlag := fs.String("setup", "", "command to run after creating a fresh worktree")
@@ -255,7 +254,6 @@ func RunInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	// Auto-PR & timeout.
 	autoPR := *autoPRFlag
 	timeoutMin := *timeoutFlag
-	model := strings.TrimSpace(*modelFlag)
 	if !*nonInteractive {
 		autoPRStr := "y"
 		if !autoPR {
@@ -273,7 +271,6 @@ func RunInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	repoCfg := protocol.RepoBindingConfig{
 		ComponentID:    chosen.component.ID,
 		Runner:         runnerType,
-		Model:          model,
 		BaseBranch:     baseBranch,
 		CopyFiles:      copyFiles,
 		SetupCommand:   setupCmd,
@@ -335,6 +332,20 @@ func RunStatus(args []string, stdout io.Writer) error {
 	} else {
 		fmt.Fprintf(stdout, "Connection:    OK (status=%s, max_concurrency=%d, server=v%s)\n",
 			whoami.Worker.Status, whoami.Worker.MaxConcurrency, whoami.Version)
+		if whoami.Settings != nil {
+			ws := protocol.NormalizeWorkspaceSettings(*whoami.Settings)
+			fmt.Fprintf(stdout, "Default tier:  %s\n", ws.DefaultModelTier)
+			for _, rt := range []protocol.RunnerType{protocol.RunnerAntigravity, protocol.RunnerClaude} {
+				if m, ok := ws.RunnerTiers[rt]; ok {
+					fmt.Fprintf(stdout, "  %-6s tiers: fast=%s(%s), balanced=%s(%s), deep=%s(%s)\n",
+						rt,
+						m.Fast.Model, m.Fast.Effort,
+						m.Balanced.Model, m.Balanced.Effort,
+						m.Deep.Model, m.Deep.Effort,
+					)
+				}
+			}
+		}
 	}
 
 	fmt.Fprintf(stdout, "\nLocal Repository Bindings (%d):\n", len(cfg.Repos))

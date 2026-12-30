@@ -195,9 +195,14 @@ func (s *Server) handleWorkerWhoAmI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load projects")
 		return
 	}
+	wsSettings, err := s.store.GetWorkspaceSettings(r.Context())
+	if err != nil {
+		wsSettings = protocol.DefaultWorkspaceSettings()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"worker":   worker,
 		"projects": projects,
+		"settings": wsSettings,
 		"version":  protocol.Version,
 	})
 }

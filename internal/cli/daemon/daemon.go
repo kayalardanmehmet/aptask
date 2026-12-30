@@ -30,17 +30,20 @@ const (
 
 // ExecutionContext provides everything an AI runner needs once a task is claimed and its worktree is ready.
 type ExecutionContext struct {
-	Task         protocol.Task
-	Component    protocol.Component
-	Run          protocol.TaskRun
-	Comments     []protocol.TaskComment
-	Attachments  []protocol.TaskAttachment
-	RepoBinding  config.LocalRepoBinding
-	RepoConfig   protocol.RepoBindingConfig
-	WorktreePath string
-	BranchName   string
-	Reused       bool
-	Log          func(stream, content string)
+	Task               protocol.Task
+	Component          protocol.Component
+	Run                protocol.TaskRun
+	Comments           []protocol.TaskComment
+	Attachments        []protocol.TaskAttachment
+	RepoBinding        config.LocalRepoBinding
+	RepoConfig         protocol.RepoBindingConfig
+	EffectiveModelTier protocol.ModelTier
+	Model              string
+	Effort             string
+	WorktreePath       string
+	BranchName         string
+	Reused             bool
+	Log                func(stream, content string)
 }
 
 // TaskExecutor executes a claimed task inside its provisioned git worktree.
@@ -491,17 +494,20 @@ func (d *Daemon) executeClaimedTask(parentCtx context.Context, claimed protocol.
 	}
 
 	execErr := d.executor.Execute(taskCtx, ExecutionContext{
-		Task:         task,
-		Component:    comp,
-		Run:          run,
-		Comments:     claimed.Comments,
-		Attachments:  claimed.Attachments,
-		RepoBinding:  binding,
-		RepoConfig:   repoCfg,
-		WorktreePath: wtRes.WorktreePath,
-		BranchName:   wtRes.BranchName,
-		Reused:       wtRes.Reused,
-		Log:          batcher.Add,
+		Task:               task,
+		Component:          comp,
+		Run:                run,
+		Comments:           claimed.Comments,
+		Attachments:        claimed.Attachments,
+		RepoBinding:        binding,
+		RepoConfig:         repoCfg,
+		EffectiveModelTier: claimed.EffectiveModelTier,
+		Model:              claimed.Model,
+		Effort:             claimed.Effort,
+		WorktreePath:       wtRes.WorktreePath,
+		BranchName:         wtRes.BranchName,
+		Reused:             wtRes.Reused,
+		Log:                batcher.Add,
 	})
 	batcher.Flush()
 
