@@ -37,6 +37,7 @@ const resultContractInstructions = `When you finish your turn, you MUST conclude
 Rules for the result block:
 - Set "status" to "completed" when the requested work is finished and ready for human review.
 - Set "status" to "needs_input" ONLY when a genuine ambiguity or missing decision blocks you from proceeding safely; put your clear, specific question in "question" and keep "summary" brief.
+- Write "summary" and "question" in the same language used by the user in the task title, description, and latest user comments (e.g., respond in Turkish if the task/comments are written in Turkish). Keep "commit_message" concise and imperative in English (or matching the repository's git commit convention).
 - Keep "commit_message" short, imperative, and single-line (no quotes or shell metacharacters).
 - To attach screenshots, golden test images, logs, or output files to your reply so the team can view them directly in the aptask UI, save them inside this worktree (e.g. under ` + "`.aptask/outputs/`" + `, which is gitignored automatically, or any worktree path such as a golden test PNG) and list their worktree-relative paths in "attachments" (e.g. ` + "`[\".aptask/outputs/after.png\"]`" + ` or ` + "`[\"test/goldens/wallet.png\"]`" + `). aptask automatically uploads them and links them to your comment. Supported formats: PNG, JPEG, WebP, GIF, PDF, TXT, MD, JSON, CSV, YAML, XML.`
 

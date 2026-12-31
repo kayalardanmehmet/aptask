@@ -86,6 +86,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
 
   const [logFilter, setLogFilter] = useState<LogStreamFilter>('all');
   const [stickToBottom, setStickToBottom] = useState(true);
+  const drawerBodyRef = useRef<HTMLDivElement | null>(null);
   const logsEndRef = useRef<HTMLDivElement | null>(null);
   const logsScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -130,6 +131,14 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, editingTitle, editingDesc]);
+
+  // Reset outer drawer scroll position when switching tabs or tasks so switching from a scrolled
+  // Overview tab to the overflow-hidden Live Logs tab never traps a stale scrollTop offset.
+  useEffect(() => {
+    if (drawerBodyRef.current) {
+      drawerBodyRef.current.scrollTop = 0;
+    }
+  }, [activeTab, openTaskId]);
 
   // Smart auto-scroll for live logs (scroll internal terminal container only).
   useEffect(() => {
@@ -479,9 +488,12 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
             </header>
 
             {/* Drawer Body */}
-            <div className={`flex-1 min-h-0 flex flex-col overflow-x-hidden ${activeTab === 'logs' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
-              {/* Contextual Action Banner (always visible on Overview & Logs) */}
-              {activeTab !== 'runs' && (
+            <div
+              ref={drawerBodyRef}
+              className={`flex-1 min-h-0 flex flex-col overflow-x-hidden ${activeTab === 'logs' ? 'overflow-hidden' : 'overflow-y-auto overscroll-contain'}`}
+            >
+              {/* Contextual Action Banner (full on Overview; only compact Stop-run bar on Live Logs) */}
+              {(activeTab === 'overview' || (activeTab === 'logs' && task.status === 'in_progress')) && (
                 <div className="px-4 sm:px-6 pt-4 shrink-0">
                   {task.status === 'in_progress' && (
                     <div
@@ -1190,7 +1202,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
               {/* TAB 2: LIVE LOGS */}
               {activeTab === 'logs' && (
                 <div className="p-4 sm:p-6 flex flex-col flex-1 min-h-0 gap-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
                     <div
                       className="inline-flex items-center rounded-lg border p-0.5 text-xs"
                       style={{
@@ -1227,7 +1239,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                     )}
                   </div>
 
-                  <div className="relative flex-1 min-h-[320px] flex flex-col rounded-xl border overflow-hidden"
+                  <div className="relative flex-1 min-h-0 flex flex-col rounded-xl border overflow-hidden"
                     style={{
                       backgroundColor: 'var(--bg-terminal)',
                       borderColor: 'var(--border-subtle)',
@@ -1240,7 +1252,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                         const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
                         setStickToBottom(nearBottom);
                       }}
-                      className="flex-1 overflow-y-auto p-3.5 font-mono text-xs leading-relaxed space-y-1 text-stone-200"
+                      className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-3.5 font-mono text-xs leading-relaxed space-y-1 text-stone-200"
                     >
                       {openTaskLogsLoading && openTaskLogs.length === 0 ? (
                         <div className="text-stone-400">{t('loading')}</div>

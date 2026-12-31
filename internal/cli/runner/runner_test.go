@@ -27,8 +27,8 @@ func writeExecutableScript(t *testing.T, body string) string {
 
 func TestBuildPromptsAndParseOutcome(t *testing.T) {
 	sys := runner.BuildSystemPrompt("/tmp/wt/task-1", "main", "aptask/task-1-fix")
-	if !strings.Contains(sys, "git push --force") || !strings.Contains(sys, "aptask-result") {
-		t.Fatalf("system prompt missing guardrails or result block instructions:\n%s", sys)
+	if !strings.Contains(sys, "git push --force") || !strings.Contains(sys, "aptask-result") || !strings.Contains(sys, "same language used by the user") {
+		t.Fatalf("system prompt missing guardrails, language rule, or result block instructions:\n%s", sys)
 	}
 
 	initPrompt := runner.BuildTaskPrompt(runner.PromptInput{
