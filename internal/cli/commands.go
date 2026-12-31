@@ -103,7 +103,6 @@ func RunInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs.SetOutput(stdout)
 	componentIDFlag := fs.String("component", "", "component ID to bind")
 	runnerFlag := fs.String("runner", "", "AI CLI runner (agy or claude)")
-	baseBranchFlag := fs.String("base-branch", "", "base git branch (default detected from repo)")
 	copyFilesFlag := fs.String("copy-files", "", "comma-separated files to copy into worktrees (e.g. .env,.env.local)")
 	setupCmdFlag := fs.String("setup", "", "command to run after creating a fresh worktree")
 	autoPRFlag := fs.Bool("auto-pr", true, "automatically open a GitHub PR on completion")
@@ -129,7 +128,6 @@ func RunInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		return err
 	}
 	originURL := worktree.DetectOriginURL(initCtx, repoRoot)
-	detectedBranch := worktree.DetectDefaultBranch(initCtx, repoRoot)
 
 	api := client.New(cfg.ServerURL, cfg.WorkerToken)
 	whoami, err := api.WhoAmI(initCtx)
@@ -216,20 +214,6 @@ func RunInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		return fmt.Errorf("invalid runner %q (expected 'agy' or 'claude')", runnerStr)
 	}
 
-	// Base branch.
-	defaultBranch := detectedBranch
-	if chosen.component.DefaultBranch != "" {
-		defaultBranch = chosen.component.DefaultBranch
-	}
-	baseBranch := strings.TrimSpace(*baseBranchFlag)
-	if baseBranch == "" {
-		if *nonInteractive {
-			baseBranch = defaultBranch
-		} else {
-			baseBranch = promptString(reader, stdout, "Base branch", defaultBranch)
-		}
-	}
-
 	// Copy files (detect existing .env* files as smart defaults).
 	var copyFiles []string
 	if fs.Lookup("copy-files").Value.String() != "" {
@@ -271,7 +255,6 @@ func RunInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	repoCfg := protocol.RepoBindingConfig{
 		ComponentID:    chosen.component.ID,
 		Runner:         runnerType,
-		BaseBranch:     baseBranch,
 		CopyFiles:      copyFiles,
 		SetupCommand:   setupCmd,
 		AutoPR:         autoPR,
@@ -306,9 +289,13 @@ func RunInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		return fmt.Errorf("update global config: %w", err)
 	}
 
+	compBranch := strings.TrimSpace(chosen.component.DefaultBranch)
+	if compBranch == "" {
+		compBranch = config.DefaultBaseBranch
+	}
 	fmt.Fprintf(stdout, "\nBound %s -> %s / %s (%s)\n", repoRoot, chosen.project.Name, chosen.component.Name, chosen.component.ID)
-	fmt.Fprintf(stdout, "Wrote %s (runner=%s, base_branch=%s, auto_pr=%v, timeout=%dm)\n",
-		filepath.Join(repoRoot, config.RepoConfigFileName), runnerType, baseBranch, autoPR, timeoutMin)
+	fmt.Fprintf(stdout, "Wrote %s (runner=%s, default_branch=%s [from server], auto_pr=%v, timeout=%dm)\n",
+		filepath.Join(repoRoot, config.RepoConfigFileName), runnerType, compBranch, autoPR, timeoutMin)
 	return nil
 }
 
@@ -563,9 +550,9 @@ func RunAttach(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			if slug == "" {
 				slug = comp.Slug
 			}
-			baseBranch := repoCfg.BaseBranch
+			baseBranch := strings.TrimSpace(comp.DefaultBranch)
 			if baseBranch == "" {
-				baseBranch = comp.DefaultBranch
+				baseBranch = config.DefaultBaseBranch
 			}
 			ensured, err := wtMgr.EnsureWorktree(context.Background(), worktree.EnsureOptions{
 				RepoPath:       binding.LocalPath,

@@ -126,7 +126,6 @@ To guarantee 30-second zero-cloud self-hosting while supporting cloud object sto
   "component_id": "cmp_...",
   "runner": "agy",
   "extra_args": [],
-  "base_branch": "main",
   "copy_files": [".env", ".env.local"],
   "setup_command": "npm install",
   "auto_pr": true,
@@ -135,7 +134,7 @@ To guarantee 30-second zero-cloud self-hosting while supporting cloud object sto
 ```
 
 ### Execution Pipeline
-1. **Worktree Provisioning:** Fetch `<base_branch>` from `origin`. Create `~/.aptask/worktrees/<component-slug>/task-<id>` on branch `aptask/task-<seq>-<slug>` (or reuse existing worktree when resuming a `needs_input` / `in_review` task).
+1. **Worktree Provisioning:** Fetch the component's `default_branch` (managed centrally in Project Settings) from `origin`. Create `~/.aptask/worktrees/<component-slug>/task-<id>` on branch `aptask/task-<seq>-<slug>` (or reuse existing worktree when resuming a `needs_input` / `in_review` task).
 2. **Environment Bootstrap:** Copy listed `copy_files` from the primary repo checkout into the worktree and run `setup_command` on initial creation.
 3. **Attachments Sync:** Download any task/comment attachments into `.aptask/attachments/` (excluded via `.git/info/exclude`) and inject their local paths into the AI prompt.
 4. **AI CLI Execution:** Run selected adapter (`agy` or `claude`) with structured output instructions, timeout context, and process-group signal handling.

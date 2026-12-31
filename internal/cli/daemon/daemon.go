@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -454,9 +455,9 @@ func (d *Daemon) executeClaimedTask(parentCtx context.Context, claimed protocol.
 	if slug == "" {
 		slug = comp.Slug
 	}
-	baseBranch := repoCfg.BaseBranch
+	baseBranch := strings.TrimSpace(comp.DefaultBranch)
 	if baseBranch == "" {
-		baseBranch = comp.DefaultBranch
+		baseBranch = config.DefaultBaseBranch
 	}
 
 	wtRes, err := d.worktrees.EnsureWorktree(taskCtx, worktree.EnsureOptions{

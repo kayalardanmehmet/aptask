@@ -132,7 +132,6 @@ func TestPhase5DaemonAttachmentSyncEndToEnd(t *testing.T) {
 	if err := config.SaveRepoConfig(repoDir, protocol.RepoBindingConfig{
 		ComponentID:    comp.ID,
 		Runner:         protocol.RunnerAntigravity,
-		BaseBranch:     "main",
 		AutoPR:         false,
 		TimeoutMinutes: 5,
 	}); err != nil {

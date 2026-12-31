@@ -181,9 +181,6 @@ func LoadRepoConfig(repoPath string) (protocol.RepoBindingConfig, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return protocol.RepoBindingConfig{}, fmt.Errorf("parse %s: %w", path, err)
 	}
-	if strings.TrimSpace(cfg.BaseBranch) == "" {
-		cfg.BaseBranch = DefaultBaseBranch
-	}
 	if cfg.TimeoutMinutes <= 0 {
 		cfg.TimeoutMinutes = DefaultTimeoutMinutes
 	}
@@ -191,9 +188,6 @@ func LoadRepoConfig(repoPath string) (protocol.RepoBindingConfig, error) {
 }
 
 func SaveRepoConfig(repoPath string, cfg protocol.RepoBindingConfig) error {
-	if strings.TrimSpace(cfg.BaseBranch) == "" {
-		cfg.BaseBranch = DefaultBaseBranch
-	}
 	if cfg.TimeoutMinutes <= 0 {
 		cfg.TimeoutMinutes = DefaultTimeoutMinutes
 	}

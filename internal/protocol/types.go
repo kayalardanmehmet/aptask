@@ -287,7 +287,6 @@ type RepoBindingConfig struct {
 	ComponentID    string     `json:"component_id"`
 	Runner         RunnerType `json:"runner"`
 	ExtraArgs      []string   `json:"extra_args,omitempty"`
-	BaseBranch     string     `json:"base_branch"`
 	CopyFiles      []string   `json:"copy_files,omitempty"`
 	SetupCommand   string     `json:"setup_command,omitempty"`
 	AutoPR         bool       `json:"auto_pr"`

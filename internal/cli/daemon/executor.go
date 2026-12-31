@@ -68,10 +68,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 		return err
 	}
 
-	baseBranch := strings.TrimSpace(ec.RepoConfig.BaseBranch)
-	if baseBranch == "" {
-		baseBranch = strings.TrimSpace(ec.Component.DefaultBranch)
-	}
+	baseBranch := strings.TrimSpace(ec.Component.DefaultBranch)
 	if baseBranch == "" {
 		baseBranch = "main"
 	}

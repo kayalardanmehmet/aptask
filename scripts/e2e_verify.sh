@@ -307,7 +307,6 @@ EOF
       --non-interactive \
       --component "$comp_id" \
       --runner "$runner" \
-      --base-branch main \
       --copy-files ".env" \
       --setup "echo setup-ok > .setup-ran" \
       --auto-pr=false \
