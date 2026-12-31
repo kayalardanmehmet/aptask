@@ -10,6 +10,7 @@ import (
 	"github.com/coder/websocket"
 
 	"aptask/internal/protocol"
+	"aptask/internal/server/store"
 )
 
 func (s *Server) handleWorkerWS(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +91,11 @@ func (s *Server) handleWorkerWSMessage(ctx context.Context, workerID string, wc 
 			if updated, err := s.store.GetWorkerByID(ctx, workerID); err == nil {
 				s.hub.BroadcastWorkerStatus(updated)
 			}
+		}
+		if res, err := s.store.ReconcileWorkerActiveTasks(ctx, workerID, p.ActiveTaskIDs, store.DefaultMaxConsecutiveInterrupts); err != nil {
+			log.Printf("worker %s reconnect reconciliation failed: %v", workerID, err)
+		} else {
+			s.hub.BroadcastReconcileResult(res)
 		}
 
 	case protocol.EventWorkerHeartbeat:

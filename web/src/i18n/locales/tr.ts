@@ -195,6 +195,7 @@ export const tr: TranslationDictionary = {
   runsEmpty: 'Henüz worker çalışması kaydedilmedi.',
   runExitCode: 'Çıkış {code}',
   runRunning: 'Çalışıyor',
+  runInterrupted: 'Kesildi',
 
   // Workers View
   workersTitle: 'Workerlar',

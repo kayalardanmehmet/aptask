@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // DeliverOptions configures automated git commit, branch push, and GitHub PR creation.
@@ -121,7 +122,7 @@ func DeliverChanges(ctx context.Context, opts DeliverOptions) (DeliverResult, er
 	}
 
 	logLine(opts.LogFn, "system", fmt.Sprintf("Pushing branch %s to origin...", branchName))
-	if pushOut, err := gitOutput(ctx, opts.WorktreePath, "push", "-u", "origin", branchName); err != nil {
+	if pushOut, err := pushBranchWithRetry(ctx, opts.WorktreePath, branchName, opts.LogFn); err != nil {
 		return res, fmt.Errorf("git push origin %s failed: %w (%s)", branchName, err, strings.TrimSpace(pushOut))
 	}
 	res.Pushed = true
@@ -159,6 +160,69 @@ func isProtectedBranch(branch, baseBranch string) bool {
 	b := strings.ToLower(strings.TrimSpace(branch))
 	base := strings.ToLower(strings.TrimSpace(baseBranch))
 	return b == "main" || b == "master" || (base != "" && b == base)
+}
+
+func pushBranchWithRetry(ctx context.Context, worktreePath, branchName string, logFn func(stream, line string)) (string, error) {
+	retryDelays := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second}
+	var lastOut string
+	var lastErr error
+	for attempt := 0; attempt <= len(retryDelays); attempt++ {
+		out, err := gitOutput(ctx, worktreePath, "push", "-u", "origin", branchName)
+		if err == nil {
+			return out, nil
+		}
+		lastOut, lastErr = out, err
+		if attempt == len(retryDelays) || ctx.Err() != nil || !isTransientGitNetworkError(out) {
+			break
+		}
+		wait := retryDelays[attempt]
+		logLine(logFn, "system", fmt.Sprintf("Transient network error pushing branch %s; retrying in %s (%d/%d)...",
+			branchName, wait, attempt+1, len(retryDelays)))
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return lastOut, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return lastOut, lastErr
+}
+
+func isTransientGitNetworkError(output string) bool {
+	lower := strings.ToLower(output)
+	for _, perm := range []string{
+		"non-fast-forward",
+		"rejected",
+		"authentication failed",
+		"permission denied",
+		"repository not found",
+		"could not read username",
+	} {
+		if strings.Contains(lower, perm) {
+			return false
+		}
+	}
+	for _, transient := range []string{
+		"could not resolve host",
+		"failed to connect",
+		"connection reset",
+		"connection timed out",
+		"timed out",
+		"network is unreachable",
+		"temporary failure",
+		"unexpected disconnect",
+		"remote end hung up",
+		"unable to access",
+		"the requested url returned error: 502",
+		"the requested url returned error: 503",
+		"the requested url returned error: 504",
+	} {
+		if strings.Contains(lower, transient) {
+			return true
+		}
+	}
+	return false
 }
 
 func shortSHA(sha string) string {

@@ -37,10 +37,11 @@ type ExecutionContext struct {
 	Attachments        []protocol.TaskAttachment
 	RepoBinding        config.LocalRepoBinding
 	RepoConfig         protocol.RepoBindingConfig
-	EffectiveModelTier protocol.ModelTier
-	Model              string
-	Effort             string
-	WorktreePath       string
+	EffectiveModelTier     protocol.ModelTier
+	Model                  string
+	Effort                 string
+	PreviousRunInterrupted bool
+	WorktreePath           string
 	BranchName         string
 	Reused             bool
 	Log                func(stream, content string)
@@ -501,10 +502,11 @@ func (d *Daemon) executeClaimedTask(parentCtx context.Context, claimed protocol.
 		Attachments:        claimed.Attachments,
 		RepoBinding:        binding,
 		RepoConfig:         repoCfg,
-		EffectiveModelTier: claimed.EffectiveModelTier,
-		Model:              claimed.Model,
-		Effort:             claimed.Effort,
-		WorktreePath:       wtRes.WorktreePath,
+		EffectiveModelTier:     claimed.EffectiveModelTier,
+		Model:                  claimed.Model,
+		Effort:                 claimed.Effort,
+		PreviousRunInterrupted: claimed.PreviousRunInterrupted,
+		WorktreePath:           wtRes.WorktreePath,
 		BranchName:         wtRes.BranchName,
 		Reused:             wtRes.Reused,
 		Log:                batcher.Add,

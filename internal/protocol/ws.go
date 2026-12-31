@@ -115,15 +115,16 @@ type ClaimTaskRequest struct {
 }
 
 type ClaimTaskResponse struct {
-	Claimed            bool             `json:"claimed"`
-	Task               *Task            `json:"task,omitempty"`
-	Component          *Component       `json:"component,omitempty"`
-	Run                *TaskRun         `json:"run,omitempty"`
-	Comments           []TaskComment    `json:"comments,omitempty"`
-	Attachments        []TaskAttachment `json:"attachments,omitempty"`
-	EffectiveModelTier ModelTier        `json:"effective_model_tier,omitempty"`
-	Model              string           `json:"model,omitempty"`
-	Effort             string           `json:"effort,omitempty"`
+	Claimed                bool             `json:"claimed"`
+	Task                   *Task            `json:"task,omitempty"`
+	Component              *Component       `json:"component,omitempty"`
+	Run                    *TaskRun         `json:"run,omitempty"`
+	Comments               []TaskComment    `json:"comments,omitempty"`
+	Attachments            []TaskAttachment `json:"attachments,omitempty"`
+	EffectiveModelTier     ModelTier        `json:"effective_model_tier,omitempty"`
+	Model                  string           `json:"model,omitempty"`
+	Effort                 string           `json:"effort,omitempty"`
+	PreviousRunInterrupted bool             `json:"previous_run_interrupted,omitempty"`
 }
 
 type WorkerTaskUpdateRequest struct {

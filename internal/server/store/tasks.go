@@ -4,12 +4,23 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"aptask/internal/protocol"
 )
+
+// DefaultMaxConsecutiveInterrupts caps automatic re-queuing of repeatedly interrupted tasks
+// to prevent infinite crash loops (e.g. OOM or deterministic worker crash).
+const DefaultMaxConsecutiveInterrupts = 3
+
+// ReconcileResult reports tasks re-queued or failed while reconciling orphaned in_progress runs.
+type ReconcileResult struct {
+	Requeued []protocol.Task
+	Failed   []protocol.Task
+}
 
 type CreateTaskInput struct {
 	ProjectID        string
@@ -642,6 +653,15 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 	}
 	effectiveTier, spec := wsSettings.Resolve(protocol.RunnerType(boundRunner), t.ModelTier)
 
+	var prevRunStatus string
+	_ = tx.QueryRowContext(ctx, `
+		SELECT status FROM task_runs
+		WHERE task_id = ?
+		ORDER BY started_at DESC, rowid DESC
+		LIMIT 1
+	`, t.ID).Scan(&prevRunStatus)
+	prevInterrupted := prevRunStatus == "interrupted"
+
 	run := protocol.TaskRun{
 		ID:          NewID("run"),
 		TaskID:      t.ID,
@@ -681,15 +701,16 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 	}
 
 	return &protocol.ClaimTaskResponse{
-		Claimed:            true,
-		Task:               &t,
-		Component:          &comp,
-		Run:                &run,
-		Comments:           comments,
-		Attachments:        attachments,
-		EffectiveModelTier: effectiveTier,
-		Model:              spec.Model,
-		Effort:             spec.Effort,
+		Claimed:                true,
+		Task:                   &t,
+		Component:              &comp,
+		Run:                    &run,
+		Comments:               comments,
+		Attachments:            attachments,
+		EffectiveModelTier:     effectiveTier,
+		Model:                  spec.Model,
+		Effort:                 spec.Effort,
+		PreviousRunInterrupted: prevInterrupted,
 	}, nil
 }
 
@@ -895,6 +916,206 @@ func (s *Store) StopInProgressTask(ctx context.Context, taskID string) (protocol
 		return protocol.Task{}, err
 	}
 	return t, nil
+}
+
+// ReconcileWorkerActiveTasks reconciles any DB tasks currently marked in_progress for workerID
+// that are NOT present in activeTaskIDs (reported via worker.hello after a restart/reboot).
+// Tasks still listed in activeTaskIDs are left untouched so brief network blips never disrupt live runs.
+func (s *Store) ReconcileWorkerActiveTasks(ctx context.Context, workerID string, activeTaskIDs []string, maxInterrupts int) (ReconcileResult, error) {
+	if maxInterrupts <= 0 {
+		maxInterrupts = DefaultMaxConsecutiveInterrupts
+	}
+	activeSet := make(map[string]struct{}, len(activeTaskIDs))
+	for _, id := range activeTaskIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			activeSet[id] = struct{}{}
+		}
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, "SELECT "+taskSelectColumns+" FROM tasks WHERE claimed_by_worker_id = ? AND status = 'in_progress'", workerID)
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	var orphans []protocol.Task
+	for rows.Next() {
+		t, scanErr := scanTask(rows)
+		if scanErr != nil {
+			_ = rows.Close()
+			return ReconcileResult{}, scanErr
+		}
+		if _, alive := activeSet[t.ID]; alive {
+			continue
+		}
+		orphans = append(orphans, t)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return ReconcileResult{}, err
+	}
+	_ = rows.Close()
+
+	if len(orphans) == 0 {
+		return ReconcileResult{}, nil
+	}
+
+	res, err := reconcileOrphanTasksTx(ctx, tx, orphans, "worker reconnected without an active run (restart or reboot)", maxInterrupts)
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ReconcileResult{}, err
+	}
+	return res, nil
+}
+
+// ReconcileOfflineWorkerTasks reconciles in_progress tasks whose claiming worker has been offline
+// since before offlineBefore (grace period expired after host power-off or prolonged outage).
+func (s *Store) ReconcileOfflineWorkerTasks(ctx context.Context, offlineBefore time.Time, maxInterrupts int) (ReconcileResult, error) {
+	if maxInterrupts <= 0 {
+		maxInterrupts = DefaultMaxConsecutiveInterrupts
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT
+			t.id, t.seq_num, t.project_id, t.component_id, t.title, t.description,
+			t.status, t.priority, t.model_tier, t.created_by, t.assigned_worker_id, t.claimed_by_worker_id,
+			t.branch_name, t.pr_url, t.ai_session_id, t.runner_type, t.result_summary, t.pending_question,
+			t.created_at, t.updated_at, t.started_at, t.completed_at
+		FROM tasks t
+		JOIN workers w ON w.id = t.claimed_by_worker_id
+		WHERE t.status = 'in_progress'
+		  AND w.status = 'offline'
+		  AND (w.last_seen_at IS NULL OR w.last_seen_at < ?)
+	`, offlineBefore.UTC())
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	var orphans []protocol.Task
+	for rows.Next() {
+		t, scanErr := scanTask(rows)
+		if scanErr != nil {
+			_ = rows.Close()
+			return ReconcileResult{}, scanErr
+		}
+		orphans = append(orphans, t)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return ReconcileResult{}, err
+	}
+	_ = rows.Close()
+
+	if len(orphans) == 0 {
+		return ReconcileResult{}, nil
+	}
+
+	res, err := reconcileOrphanTasksTx(ctx, tx, orphans, "worker remained offline past grace period", maxInterrupts)
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ReconcileResult{}, err
+	}
+	return res, nil
+}
+
+func reconcileOrphanTasksTx(ctx context.Context, tx *sql.Tx, orphans []protocol.Task, reason string, maxInterrupts int) (ReconcileResult, error) {
+	now := time.Now().UTC()
+	var res ReconcileResult
+
+	for _, t := range orphans {
+		// Find latest running run ID (for appending a clear system log entry).
+		var lastRunID string
+		_ = tx.QueryRowContext(ctx, `
+			SELECT id FROM task_runs
+			WHERE task_id = ? AND status = 'running'
+			ORDER BY started_at DESC, rowid DESC
+			LIMIT 1
+		`, t.ID).Scan(&lastRunID)
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE task_runs
+			SET status = 'interrupted', finished_at = COALESCE(finished_at, ?)
+			WHERE task_id = ? AND status = 'running'
+		`, now, t.ID); err != nil {
+			return ReconcileResult{}, err
+		}
+
+		// Count consecutive trailing 'interrupted' runs to guard against crash loops.
+		runRows, err := tx.QueryContext(ctx, `
+			SELECT status FROM task_runs
+			WHERE task_id = ?
+			ORDER BY started_at DESC, rowid DESC
+			LIMIT ?
+		`, t.ID, maxInterrupts)
+		if err != nil {
+			return ReconcileResult{}, err
+		}
+		consecutiveInterrupts := 0
+		for runRows.Next() {
+			var st string
+			if scanErr := runRows.Scan(&st); scanErr != nil {
+				_ = runRows.Close()
+				return ReconcileResult{}, scanErr
+			}
+			if st == "interrupted" {
+				consecutiveInterrupts++
+			} else {
+				break
+			}
+		}
+		_ = runRows.Close()
+
+		t.UpdatedAt = now
+		if consecutiveInterrupts >= maxInterrupts {
+			t.Status = protocol.TaskStatusFailed
+			t.ResultSummary = fmt.Sprintf(
+				"Task was interrupted %d consecutive times (%s). Local worktree and AI session are preserved — inspect logs or retry manually.",
+				consecutiveInterrupts, reason,
+			)
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE tasks SET status = 'failed', result_summary = ?, updated_at = ?
+				WHERE id = ? AND status = 'in_progress'
+			`, t.ResultSummary, now, t.ID); err != nil {
+				return ReconcileResult{}, err
+			}
+			if lastRunID != "" {
+				_, _ = tx.ExecContext(ctx, `
+					INSERT INTO task_logs (run_id, task_id, stream, content, created_at)
+					VALUES (?, ?, 'system', ?, ?)
+				`, lastRunID, t.ID, fmt.Sprintf("Run interrupted (%s). Auto-recovery limit reached (%d/%d); task marked failed.", reason, consecutiveInterrupts, maxInterrupts), now)
+			}
+			res.Failed = append(res.Failed, t)
+		} else {
+			t.Status = protocol.TaskStatusReady
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE tasks SET status = 'ready', updated_at = ?
+				WHERE id = ? AND status = 'in_progress'
+			`, now, t.ID); err != nil {
+				return ReconcileResult{}, err
+			}
+			if lastRunID != "" {
+				_, _ = tx.ExecContext(ctx, `
+					INSERT INTO task_logs (run_id, task_id, stream, content, created_at)
+					VALUES (?, ?, 'system', ?, ?)
+				`, lastRunID, t.ID, fmt.Sprintf("Run interrupted (%s). Re-queued automatically for recovery (attempt %d/%d).", reason, consecutiveInterrupts, maxInterrupts), now)
+			}
+			res.Requeued = append(res.Requeued, t)
+		}
+	}
+	return res, nil
 }
 
 // AppendTaskLogs persists a batch of streamed log lines for a task run.

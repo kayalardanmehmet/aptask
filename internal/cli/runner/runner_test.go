@@ -69,6 +69,26 @@ func TestBuildPromptsAndParseOutcome(t *testing.T) {
 		t.Fatalf("resume prompt should only include comments after last AI turn: %s", resumePrompt)
 	}
 
+	recoveryResumePrompt := runner.BuildTaskPrompt(runner.PromptInput{
+		Task:       protocol.Task{ID: "tsk_1", SeqNum: 7, Title: "Fix checkout crash"},
+		BranchName: "aptask/task-7-fix-checkout-crash",
+		IsResume:   true,
+		IsRecovery: true,
+	})
+	if !strings.Contains(recoveryResumePrompt, "# aptask Recovery for Task #7") || !strings.Contains(recoveryResumePrompt, "interrupted unexpectedly") {
+		t.Fatalf("expected recovery resume prompt instructions, got:\n%s", recoveryResumePrompt)
+	}
+
+	recoveryInitialPrompt := runner.BuildTaskPrompt(runner.PromptInput{
+		Task:       protocol.Task{ID: "tsk_1", SeqNum: 7, Title: "Fix checkout crash"},
+		BranchName: "aptask/task-7-fix-checkout-crash",
+		IsResume:   false,
+		IsRecovery: true,
+	})
+	if !strings.Contains(recoveryInitialPrompt, "Recovery Note:") {
+		t.Fatalf("expected recovery note in initial recovery prompt, got:\n%s", recoveryInitialPrompt)
+	}
+
 	// ParseOutcome: explicit aptask-result block (last block wins), including attachments.
 	raw := "Thinking...\n```aptask-result\n{\"status\":\"needs_input\",\"question\":\"old\"}\n```\nDone!\n```aptask-result\n{\"status\":\"completed\",\"summary\":\"Fixed nil dereference\",\"commit_message\":\"fix: guard empty cart\",\"attachments\":[\".aptask/outputs/after.png\",\"test/golden.png\",\".aptask/outputs/after.png\",\" \"]}\n```"
 	out := runner.ParseOutcome(raw, 7, "Fix checkout crash")

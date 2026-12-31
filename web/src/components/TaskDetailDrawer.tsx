@@ -1359,12 +1359,23 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                                 </span>
                                 <span
                                   className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                                  style={{
-                                    backgroundColor: 'var(--bg-subtle)',
-                                    color: 'var(--text-secondary)',
-                                  }}
+                                  style={
+                                    run.status === 'interrupted'
+                                      ? {
+                                          backgroundColor: 'var(--status-input-bg)',
+                                          color: 'var(--status-input-text)',
+                                        }
+                                      : {
+                                          backgroundColor: 'var(--bg-subtle)',
+                                          color: 'var(--text-secondary)',
+                                        }
+                                  }
                                 >
-                                  {run.status === 'running' ? t('runRunning') : run.status}
+                                  {run.status === 'running'
+                                    ? t('runRunning')
+                                    : run.status === 'interrupted'
+                                      ? t('runInterrupted')
+                                      : run.status}
                                 </span>
                                 {run.exit_code !== null && run.exit_code !== undefined && (
                                   <span className="font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>

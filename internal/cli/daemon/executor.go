@@ -36,12 +36,14 @@ func (e *AlreadyReportedError) Unwrap() error {
 // RunnerExecutor runs claimed tasks using the configured AI CLI adapter (agy or claude),
 // streams structured logs, persists session IDs early, and delivers commits & GitHub PRs.
 type RunnerExecutor struct {
-	Client        *client.Client
-	RunnerFactory func(protocol.RunnerType) (runner.Runner, error)
-	GracePeriod   time.Duration
-	GHBinary      string
-	GitHubToken   string
-	GitHubAPIBase string
+	Client               *client.Client
+	RunnerFactory        func(protocol.RunnerType) (runner.Runner, error)
+	GracePeriod          time.Duration
+	ReportRetryWindow    time.Duration
+	ReportRetryBaseDelay time.Duration
+	GHBinary             string
+	GitHubToken          string
+	GitHubAPIBase        string
 }
 
 func NewRunnerExecutor(apiClient *client.Client) *RunnerExecutor {
@@ -111,6 +113,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 		BaseBranch:      baseBranch,
 		BranchName:      ec.BranchName,
 		IsResume:        isResume,
+		IsRecovery:      ec.PreviousRunInterrupted,
 	})
 
 	effectiveTier := ec.EffectiveModelTier
@@ -258,8 +261,6 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 		uploadedIDs := e.uploadOutcomeAttachments(ec, res.Outcome.Attachments)
 
 		if e.Client != nil {
-			upCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
 			st := protocol.TaskStatusNeedsInput
 			req := protocol.WorkerTaskUpdateRequest{
 				RunID:           ec.Run.ID,
@@ -284,7 +285,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 			if resolvedEffort != "" {
 				req.Effort = &resolvedEffort
 			}
-			if _, err := e.Client.UpdateTask(upCtx, ec.Task.ID, req); err != nil {
+			if _, err := e.updateTaskWithRetry(ec.Task.ID, req, ec.Log); err != nil {
 				return fmt.Errorf("report needs_input: %w", err)
 			}
 		}
@@ -324,8 +325,6 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 	uploadedIDs := e.uploadOutcomeAttachments(ec, res.Outcome.Attachments)
 
 	if e.Client != nil {
-		upCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
 		st := protocol.TaskStatusInReview
 		emptyQuestion := ""
 		req := protocol.WorkerTaskUpdateRequest{
@@ -357,7 +356,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 		if resolvedEffort != "" {
 			req.Effort = &resolvedEffort
 		}
-		if _, err := e.Client.UpdateTask(upCtx, ec.Task.ID, req); err != nil {
+		if _, err := e.updateTaskWithRetry(ec.Task.ID, req, ec.Log); err != nil {
 			return fmt.Errorf("report in_review: %w", err)
 		}
 	}
@@ -370,8 +369,6 @@ func (e *RunnerExecutor) reportFailure(taskID, runID, sessionID string, modelTie
 	if e.Client == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	st := protocol.TaskStatusFailed
 	req := protocol.WorkerTaskUpdateRequest{
 		RunID:         runID,
@@ -393,7 +390,61 @@ func (e *RunnerExecutor) reportFailure(taskID, runID, sessionID string, modelTie
 	if effort != "" {
 		req.Effort = &effort
 	}
-	_, _ = e.Client.UpdateTask(ctx, taskID, req)
+	_, _ = e.updateTaskWithRetry(taskID, req, nil)
+}
+
+const (
+	defaultReportRetryWindow    = 3 * time.Minute
+	defaultReportRetryBaseDelay = 1 * time.Second
+	maxReportRetryDelay         = 15 * time.Second
+)
+
+// updateTaskWithRetry retries transient network/5xx failures with exponential backoff
+// so brief Wi-Fi/internet drops right as an AI run finishes never lose the completed result.
+func (e *RunnerExecutor) updateTaskWithRetry(taskID string, req protocol.WorkerTaskUpdateRequest, logFn func(stream, content string)) (protocol.Task, error) {
+	window := e.ReportRetryWindow
+	if window <= 0 {
+		window = defaultReportRetryWindow
+	}
+	delay := e.ReportRetryBaseDelay
+	if delay <= 0 {
+		delay = defaultReportRetryBaseDelay
+	}
+
+	deadline := time.Now().Add(window)
+	var lastErr error
+	for attempt := 1; ; attempt++ {
+		callCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		task, err := e.Client.UpdateTask(callCtx, taskID, req)
+		cancel()
+		if err == nil {
+			return task, nil
+		}
+		lastErr = err
+
+		// Do not retry non-transient 4xx responses (e.g. 404/409/400).
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 && apiErr.StatusCode != 429 {
+			return protocol.Task{}, err
+		}
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return protocol.Task{}, lastErr
+		}
+		wait := delay
+		if wait > remaining {
+			wait = remaining
+		}
+		if logFn != nil {
+			logFn("system", fmt.Sprintf("Failed to reach server while reporting task result (attempt %d); retrying in %s...", attempt, wait.Round(time.Millisecond)))
+		}
+		time.Sleep(wait)
+		delay *= 2
+		if delay > maxReportRetryDelay {
+			delay = maxReportRetryDelay
+		}
+	}
 }
 
 func buildNeedsInputComment(question, summary string) string {

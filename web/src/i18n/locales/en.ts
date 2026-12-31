@@ -193,6 +193,7 @@ export const en = {
   runsEmpty: 'No worker runs recorded yet.',
   runExitCode: 'Exit {code}',
   runRunning: 'Running',
+  runInterrupted: 'Interrupted',
 
   // Workers View
   workersTitle: 'Workers',

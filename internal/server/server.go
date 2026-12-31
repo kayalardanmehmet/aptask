@@ -103,6 +103,9 @@ func New(cfg Config, st *store.Store, opts ...Option) *Server {
 		push:    pushSvc,
 		mux:     http.NewServeMux(),
 	}
+	if pushSvc != nil {
+		s.hub.SetTaskFailedCallback(pushSvc.NotifyTaskStatus)
+	}
 	s.registerRoutes()
 	return s
 }

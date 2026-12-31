@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	defaultHeartbeatTimeout = 60 * time.Second
-	defaultWatchdogInterval = 15 * time.Second
-	wsWriteTimeout          = 10 * time.Second
-	wsPingInterval          = 25 * time.Second
-	wsSendBufferSize        = 64
+	defaultHeartbeatTimeout       = 60 * time.Second
+	defaultWatchdogInterval       = 15 * time.Second
+	defaultOfflineTaskGracePeriod = 5 * time.Minute
+	wsWriteTimeout                = 10 * time.Second
+	wsPingInterval                = 25 * time.Second
+	wsSendBufferSize              = 64
 )
 
 type workerConn struct {
@@ -40,9 +41,11 @@ type clientConn struct {
 
 // Hub coordinates live WebSocket connections for CLI workers and Web PWA clients.
 type Hub struct {
-	store            *store.Store
-	heartbeatTimeout time.Duration
-	watchdogInterval time.Duration
+	store                  *store.Store
+	heartbeatTimeout       time.Duration
+	watchdogInterval       time.Duration
+	offlineTaskGracePeriod time.Duration
+	onTaskFailed           func(protocol.Task)
 
 	mu      sync.RWMutex
 	workers map[string]*workerConn
@@ -54,13 +57,30 @@ type Hub struct {
 
 func NewHub(st *store.Store) *Hub {
 	return &Hub{
-		store:            st,
-		heartbeatTimeout: defaultHeartbeatTimeout,
-		watchdogInterval: defaultWatchdogInterval,
-		workers:          make(map[string]*workerConn),
-		clients:          make(map[*clientConn]struct{}),
-		stopCh:           make(chan struct{}),
+		store:                  st,
+		heartbeatTimeout:       defaultHeartbeatTimeout,
+		watchdogInterval:       defaultWatchdogInterval,
+		offlineTaskGracePeriod: defaultOfflineTaskGracePeriod,
+		workers:                make(map[string]*workerConn),
+		clients:                make(map[*clientConn]struct{}),
+		stopCh:                 make(chan struct{}),
 	}
+}
+
+// SetOfflineTaskGracePeriod configures how long an offline worker's in_progress task waits before watchdog recovery.
+func (h *Hub) SetOfflineTaskGracePeriod(d time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if d > 0 {
+		h.offlineTaskGracePeriod = d
+	}
+}
+
+// SetTaskFailedCallback registers a hook invoked when watchdog/reconciliation marks a task failed (e.g. Web Push).
+func (h *Hub) SetTaskFailedCallback(fn func(protocol.Task)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onTaskFailed = fn
 }
 
 // SetTimeouts configures heartbeat and watchdog intervals (primarily for tests).
@@ -125,6 +145,34 @@ func (h *Hub) checkStaleWorkers(ctx context.Context) {
 	}
 	for _, w := range staleWorkers {
 		h.BroadcastWorkerStatus(w)
+	}
+
+	h.mu.RLock()
+	grace := h.offlineTaskGracePeriod
+	h.mu.RUnlock()
+	if res, err := h.store.ReconcileOfflineWorkerTasks(ctx, time.Now().UTC().Add(-grace), store.DefaultMaxConsecutiveInterrupts); err != nil {
+		log.Printf("watchdog offline task reconciliation failed: %v", err)
+	} else {
+		h.BroadcastReconcileResult(res)
+	}
+}
+
+// BroadcastReconcileResult notifies web clients, eligible workers, and push hooks for reconciled tasks.
+func (h *Hub) BroadcastReconcileResult(res store.ReconcileResult) {
+	for _, t := range res.Requeued {
+		log.Printf("reconcile: re-queued interrupted task %s (#%d) for recovery", t.ID, t.SeqNum)
+		h.BroadcastClients(protocol.EventTaskUpdated, protocol.TaskUpdatedPayload{Task: t})
+		h.NotifyTaskAvailable(t)
+	}
+	h.mu.RLock()
+	failHook := h.onTaskFailed
+	h.mu.RUnlock()
+	for _, t := range res.Failed {
+		log.Printf("reconcile: marked repeatedly interrupted task %s (#%d) as failed", t.ID, t.SeqNum)
+		h.BroadcastClients(protocol.EventTaskUpdated, protocol.TaskUpdatedPayload{Task: t})
+		if failHook != nil {
+			failHook(t)
+		}
 	}
 }
 

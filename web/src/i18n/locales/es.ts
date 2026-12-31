@@ -195,6 +195,7 @@ export const es: TranslationDictionary = {
   runsEmpty: 'Aún no hay ejecuciones registradas.',
   runExitCode: 'Salida {code}',
   runRunning: 'Ejecutando',
+  runInterrupted: 'Interrumpido',
 
   // Workers View
   workersTitle: 'Workers',

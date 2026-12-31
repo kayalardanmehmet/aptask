@@ -20,6 +20,7 @@ type PromptInput struct {
 	BaseBranch      string
 	BranchName      string
 	IsResume        bool
+	IsRecovery      bool
 }
 
 const resultContractInstructions = `When you finish your turn, you MUST conclude your final message with a single fenced JSON block using the exact fence tag ` + "`aptask-result`" + `:
@@ -55,8 +56,12 @@ func BuildSystemPrompt(worktreePath, baseBranch, branchName string) string {
 	return sb.String()
 }
 
-// BuildTaskPrompt constructs either an initial task brief or a concise follow-up resume prompt.
+// BuildTaskPrompt constructs either an initial task brief, an interrupted-run recovery prompt,
+// or a concise follow-up resume prompt.
 func BuildTaskPrompt(in PromptInput) string {
+	if in.IsRecovery && in.IsResume {
+		return buildRecoveryResumePrompt(in)
+	}
 	if in.IsResume {
 		return buildResumePrompt(in)
 	}
@@ -100,7 +105,62 @@ func buildInitialPrompt(in PromptInput) string {
 		}
 	}
 
+	if in.IsRecovery {
+		sb.WriteString("\n> **Recovery Note:** A previous run for this task was interrupted unexpectedly (e.g. worker restart or disconnect). Inspect `git status`, `git diff`, and existing files in this worktree first so you build cleanly on any partial progress without redoing completed work.\n")
+	}
+
 	sb.WriteString("\nPlease implement the requested task in this worktree, run relevant tests/checks, and finish with the `aptask-result` JSON block.\n")
+	return sb.String()
+}
+
+func buildRecoveryResumePrompt(in PromptInput) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("# aptask Recovery for Task #%d: %s\n\n", in.Task.SeqNum, strings.TrimSpace(in.Task.Title)))
+	sb.WriteString("The previous worker run was interrupted unexpectedly (for example, due to a worker restart, machine reboot, or lost connection).\n\n")
+	sb.WriteString("Your git worktree and prior AI conversation context have been preserved. Please:\n")
+	sb.WriteString("1. Inspect the current `git status`, `git diff`, and files in this worktree to see what is already done.\n")
+	sb.WriteString("2. Continue seamlessly from where you left off without redoing already-completed work.\n")
+	sb.WriteString("3. Verify your changes with relevant build/test commands.\n\n")
+
+	// Include any user comments posted after the last AI comment (if a teammate commented while offline).
+	lastAIIdx := -1
+	for i := len(in.Comments) - 1; i >= 0; i-- {
+		if in.Comments[i].AuthorType == protocol.CommentAuthorAI {
+			lastAIIdx = i
+			break
+		}
+	}
+	if lastAIIdx >= 0 {
+		var followUps []protocol.TaskComment
+		for i := lastAIIdx + 1; i < len(in.Comments); i++ {
+			if in.Comments[i].AuthorType == protocol.CommentAuthorUser {
+				followUps = append(followUps, in.Comments[i])
+			}
+		}
+		if len(followUps) > 0 {
+			sb.WriteString("Additional reviewer comments posted while the worker was offline:\n\n")
+			for _, c := range followUps {
+				author := "Reviewer"
+				if c.AuthorName != "" {
+					author = c.AuthorName
+				}
+				sb.WriteString(fmt.Sprintf("**%s:**\n%s\n\n", author, strings.TrimSpace(c.Body)))
+			}
+		}
+	}
+
+	if len(in.AttachmentPaths) > 0 {
+		sb.WriteString("Attached screenshots/files available in this worktree:\n")
+		for _, p := range in.AttachmentPaths {
+			rel := normalizeAttachmentPromptPath(in.WorktreePath, p)
+			sb.WriteString(fmt.Sprintf("- `%s`\n", rel))
+		}
+		sb.WriteString("\n")
+	}
+
+	sb.WriteString("Continue working strictly inside this worktree on branch `")
+	sb.WriteString(in.BranchName)
+	sb.WriteString("`, verify your changes, and conclude with the `aptask-result` JSON block.\n")
 	return sb.String()
 }
 
