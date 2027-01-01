@@ -22,11 +22,14 @@ import (
 )
 
 const (
-	defaultHeartbeatInterval = 15 * time.Second
-	defaultPollInterval      = 60 * time.Second
-	defaultLogFlushInterval  = 250 * time.Millisecond
-	defaultLogBatchSize      = 20
-	wsSendQueueSize          = 128
+	defaultHeartbeatInterval     = 15 * time.Second
+	defaultPollInterval          = 60 * time.Second
+	defaultConfigReloadInterval  = 5 * time.Second
+	defaultRepoConfigWarnAfter   = 5 * time.Second
+	defaultRepoConfigLoadTimeout = 30 * time.Second
+	defaultLogFlushInterval      = 250 * time.Millisecond
+	defaultLogBatchSize          = 20
+	wsSendQueueSize              = 128
 )
 
 // ExecutionContext provides everything an AI runner needs once a task is claimed and its worktree is ready.
@@ -77,26 +80,37 @@ func (e Phase2StubExecutor) Execute(ctx context.Context, ec ExecutionContext) er
 }
 
 type Options struct {
-	Config            config.GlobalConfig
-	Client            *client.Client
-	Worktrees         *worktree.Manager
-	Executor          TaskExecutor
-	HeartbeatInterval time.Duration
-	PollInterval      time.Duration
-	MaxConcurrency    int
-	Logger            *log.Logger
+	Config                config.GlobalConfig
+	ConfigLoader          func() (config.GlobalConfig, error)
+	ConfigReloadInterval  time.Duration
+	RepoConfigLoader      func(repoPath string) (protocol.RepoBindingConfig, error)
+	RepoConfigWarnAfter   time.Duration
+	RepoConfigLoadTimeout time.Duration
+	Client                *client.Client
+	Worktrees             *worktree.Manager
+	Executor              TaskExecutor
+	HeartbeatInterval     time.Duration
+	PollInterval          time.Duration
+	MaxConcurrency        int
+	Logger                *log.Logger
 }
 
 type Daemon struct {
-	cfg               config.GlobalConfig
-	client            *client.Client
-	worktrees         *worktree.Manager
-	executor          TaskExecutor
-	heartbeatInterval time.Duration
-	pollInterval      time.Duration
-	maxConcurrency    int
-	logger            *log.Logger
-	hostname          string
+	cfgMu                 sync.RWMutex
+	cfg                   config.GlobalConfig
+	configLoader          func() (config.GlobalConfig, error)
+	configReloadInterval  time.Duration
+	repoConfigLoader      func(repoPath string) (protocol.RepoBindingConfig, error)
+	repoConfigWarnAfter   time.Duration
+	repoConfigLoadTimeout time.Duration
+	client                *client.Client
+	worktrees             *worktree.Manager
+	executor              TaskExecutor
+	heartbeatInterval     time.Duration
+	pollInterval          time.Duration
+	maxConcurrency        int
+	logger                *log.Logger
+	hostname              string
 
 	claimCh chan struct{}
 	sem     chan struct{}
@@ -115,6 +129,22 @@ func New(opts Options) *Daemon {
 	poll := opts.PollInterval
 	if poll <= 0 {
 		poll = defaultPollInterval
+	}
+	reloadInt := opts.ConfigReloadInterval
+	if reloadInt <= 0 {
+		reloadInt = defaultConfigReloadInterval
+	}
+	repoWarn := opts.RepoConfigWarnAfter
+	if repoWarn <= 0 {
+		repoWarn = defaultRepoConfigWarnAfter
+	}
+	repoTimeout := opts.RepoConfigLoadTimeout
+	if repoTimeout <= 0 {
+		repoTimeout = defaultRepoConfigLoadTimeout
+	}
+	repoLoader := opts.RepoConfigLoader
+	if repoLoader == nil {
+		repoLoader = config.LoadRepoConfig
 	}
 	maxConc := opts.MaxConcurrency
 	if maxConc <= 0 {
@@ -139,19 +169,110 @@ func New(opts Options) *Daemon {
 	hostname, _ := os.Hostname()
 
 	return &Daemon{
-		cfg:               opts.Config,
-		client:            opts.Client,
-		worktrees:         wt,
-		executor:          exec,
-		heartbeatInterval: hb,
-		pollInterval:      poll,
-		maxConcurrency:    maxConc,
-		logger:            logger,
-		hostname:          hostname,
-		claimCh:           make(chan struct{}, 1),
-		sem:               make(chan struct{}, maxConc),
-		activeTasks:       make(map[string]context.CancelFunc),
+		cfg:                   opts.Config,
+		configLoader:          opts.ConfigLoader,
+		configReloadInterval:  reloadInt,
+		repoConfigLoader:      repoLoader,
+		repoConfigWarnAfter:   repoWarn,
+		repoConfigLoadTimeout: repoTimeout,
+		client:                opts.Client,
+		worktrees:             wt,
+		executor:              exec,
+		heartbeatInterval:     hb,
+		pollInterval:          poll,
+		maxConcurrency:        maxConc,
+		logger:                logger,
+		hostname:              hostname,
+		claimCh:               make(chan struct{}, 1),
+		sem:                   make(chan struct{}, maxConc),
+		activeTasks:           make(map[string]context.CancelFunc),
 	}
+}
+
+// ReloadConfig reloads local repository bindings from ConfigLoader (if configured).
+// When bindings change, it updates in-memory state, announces the new component IDs to the server
+// over WebSocket, and triggers an immediate claim check without interrupting running tasks.
+func (d *Daemon) ReloadConfig() bool {
+	return d.reloadConfig(true, true)
+}
+
+func (d *Daemon) reloadConfig(notifyWS, triggerClaim bool) bool {
+	if d.configLoader == nil {
+		return false
+	}
+	fresh, err := d.configLoader()
+	if err != nil {
+		d.logger.Printf("warning: failed to reload local config: %v", err)
+		return false
+	}
+
+	d.cfgMu.Lock()
+	changed := !repoBindingsEqual(d.cfg.Repos, fresh.Repos)
+	if changed {
+		d.cfg.Repos = append([]config.LocalRepoBinding(nil), fresh.Repos...)
+	}
+	if fresh.WorktreesDir != "" && d.cfg.WorktreesDir != fresh.WorktreesDir {
+		d.cfg.WorktreesDir = fresh.WorktreesDir
+	}
+	repoCount := len(d.cfg.Repos)
+	compIDs := d.cfg.ComponentIDs()
+	d.cfgMu.Unlock()
+
+	if !changed {
+		return false
+	}
+
+	d.logger.Printf("reloaded local config — %d local repo binding(s)", repoCount)
+	if notifyWS {
+		d.sendWS(protocol.EventWorkerHello, protocol.WorkerHelloPayload{
+			Hostname:      d.hostname,
+			Version:       protocol.Version,
+			ComponentIDs:  compIDs,
+			ActiveTaskIDs: d.activeTaskIDs(),
+		})
+	}
+	if triggerClaim {
+		d.triggerClaim()
+	}
+	return true
+}
+
+func repoBindingsEqual(a, b []config.LocalRepoBinding) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ComponentID != b[i].ComponentID ||
+			a[i].LocalPath != b[i].LocalPath ||
+			a[i].ComponentSlug != b[i].ComponentSlug {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *Daemon) componentIDs() []string {
+	d.cfgMu.RLock()
+	defer d.cfgMu.RUnlock()
+	return d.cfg.ComponentIDs()
+}
+
+func (d *Daemon) findRepoByComponentID(componentID string) (config.LocalRepoBinding, bool) {
+	d.cfgMu.RLock()
+	defer d.cfgMu.RUnlock()
+	return d.cfg.FindRepoByComponentID(componentID)
+}
+
+func (d *Daemon) workerToken() string {
+	d.cfgMu.RLock()
+	defer d.cfgMu.RUnlock()
+	return d.cfg.WorkerToken
+}
+
+func (d *Daemon) repoCount() int {
+	d.cfgMu.RLock()
+	defer d.cfgMu.RUnlock()
+	return len(d.cfg.Repos)
 }
 
 // Run executes the worker daemon until ctx is cancelled.
@@ -163,7 +284,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			d.sem = make(chan struct{}, d.maxConcurrency)
 		}
 		d.logger.Printf("worker %q (%s) initialized — %d local repo binding(s), concurrency=%d",
-			whoami.Worker.Name, whoami.Worker.ID, len(d.cfg.Repos), d.maxConcurrency)
+			whoami.Worker.Name, whoami.Worker.ID, d.repoCount(), d.maxConcurrency)
 	} else if ctx.Err() != nil {
 		return nil
 	} else {
@@ -232,7 +353,7 @@ func (d *Daemon) runWSSession(ctx context.Context) error {
 	dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
 	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{
-			"Authorization": []string{"Bearer " + d.cfg.WorkerToken},
+			"Authorization": []string{"Bearer " + d.workerToken()},
 		},
 	})
 	dialCancel()
@@ -243,10 +364,6 @@ func (d *Daemon) runWSSession(ctx context.Context) error {
 
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	sendCh := make(chan []byte, wsSendQueueSize)
-
-	d.mu.Lock()
-	d.wsSend = sendCh
-	d.mu.Unlock()
 
 	defer func() {
 		sessCancel()
@@ -259,6 +376,35 @@ func (d *Daemon) runWSSession(ctx context.Context) error {
 	}()
 
 	d.logger.Printf("connected to %s", wsURL)
+
+	// Refresh local repo bindings before announcing components in worker.hello.
+	d.reloadConfig(false, false)
+
+	// Write worker.hello synchronously before starting outbound writer or triggering ClaimTask
+	// so server-side reconnect reconciliation sees worker.hello before any fresh HTTP claim.
+	helloEnv, err := protocol.NewWSEnvelope(protocol.EventWorkerHello, protocol.WorkerHelloPayload{
+		Hostname:      d.hostname,
+		Version:       protocol.Version,
+		ComponentIDs:  d.componentIDs(),
+		ActiveTaskIDs: d.activeTaskIDs(),
+	})
+	if err != nil {
+		return err
+	}
+	helloFrame, err := json.Marshal(helloEnv)
+	if err != nil {
+		return err
+	}
+	helloCtx, helloCancel := context.WithTimeout(sessCtx, 10*time.Second)
+	err = conn.Write(helloCtx, websocket.MessageText, helloFrame)
+	helloCancel()
+	if err != nil {
+		return err
+	}
+
+	d.mu.Lock()
+	d.wsSend = sendCh
+	d.mu.Unlock()
 
 	// Start outbound writer goroutine.
 	writeErrCh := make(chan error, 1)
@@ -280,14 +426,6 @@ func (d *Daemon) runWSSession(ctx context.Context) error {
 			}
 		}
 	}()
-
-	// Send worker.hello immediately.
-	d.sendWS(protocol.EventWorkerHello, protocol.WorkerHelloPayload{
-		Hostname:      d.hostname,
-		Version:       protocol.Version,
-		ComponentIDs:  d.cfg.ComponentIDs(),
-		ActiveTaskIDs: d.activeTaskIDs(),
-	})
 
 	// Trigger immediate claim & cleanup sync on every connect/reconnect.
 	d.triggerClaim()
@@ -366,6 +504,14 @@ func (d *Daemon) claimLoop(ctx context.Context) {
 	ticker := time.NewTicker(d.pollInterval)
 	defer ticker.Stop()
 
+	var reloadTicker *time.Ticker
+	var reloadCh <-chan time.Time
+	if d.configLoader != nil && d.configReloadInterval > 0 {
+		reloadTicker = time.NewTicker(d.configReloadInterval)
+		reloadCh = reloadTicker.C
+		defer reloadTicker.Stop()
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -374,12 +520,17 @@ func (d *Daemon) claimLoop(ctx context.Context) {
 			d.tryClaimAvailable(ctx)
 		case <-ticker.C:
 			d.tryClaimAvailable(ctx)
+		case <-reloadCh:
+			d.ReloadConfig()
 		}
 	}
 }
 
 func (d *Daemon) tryClaimAvailable(ctx context.Context) {
-	compIDs := d.cfg.ComponentIDs()
+	// Pick up any newly bound local repos (e.g. from `aptask init`) before claiming.
+	d.reloadConfig(true, false)
+
+	compIDs := d.componentIDs()
 	if len(compIDs) == 0 {
 		return
 	}
@@ -405,35 +556,67 @@ func (d *Daemon) tryClaimAvailable(ctx context.Context) {
 			return
 		}
 
+		// Register the active task synchronously before spawning the executor goroutine so
+		// worker.hello / heartbeat / cancel signals never miss an in-flight claimed task.
+		taskCtx, taskCancel := context.WithCancel(ctx)
+		d.registerActiveTask(resp.Task.ID, taskCancel)
+
 		d.wg.Add(1)
-		go func(claimed protocol.ClaimTaskResponse) {
+		go func(claimed protocol.ClaimTaskResponse, tCtx context.Context, tCancel context.CancelFunc) {
 			defer d.wg.Done()
 			defer func() {
+				tCancel()
+				d.unregisterActiveTask(claimed.Task.ID)
 				<-d.sem
 				d.sendHeartbeat()
 				d.triggerClaim()
 			}()
-			d.executeClaimedTask(ctx, claimed)
-		}(resp)
+			d.executeClaimedTask(tCtx, claimed)
+		}(resp, taskCtx, taskCancel)
 	}
 }
 
-func (d *Daemon) executeClaimedTask(parentCtx context.Context, claimed protocol.ClaimTaskResponse) {
+func (d *Daemon) executeClaimedTask(taskCtx context.Context, claimed protocol.ClaimTaskResponse) {
 	task := *claimed.Task
 	comp := *claimed.Component
 	run := *claimed.Run
 
-	binding, ok := d.cfg.FindRepoByComponentID(task.ComponentID)
+	// Immediately mark worker busy and open log streaming before touching local disk so
+	// remote Live Logs and `Stop run` work even if local repo access stalls (e.g. macOS TCC).
+	d.sendHeartbeat()
+	batcher := d.newLogBatcher(task.ID, run.ID)
+	defer batcher.Close()
+
+	d.logger.Printf("claimed task %s (#%d: %s) [run=%s, component=%s]", task.ID, task.SeqNum, task.Title, run.ID, task.ComponentID)
+
+	binding, ok := d.findRepoByComponentID(task.ComponentID)
 	if !ok {
+		d.reloadConfig(false, false)
+		binding, ok = d.findRepoByComponentID(task.ComponentID)
+	}
+	if !ok {
+		msg := fmt.Sprintf("component %s is not configured on this workstation", task.ComponentID)
 		d.logger.Printf("task %s references unbound local component %s", task.ID, task.ComponentID)
-		d.failTask(parentCtx, task.ID, run.ID, fmt.Sprintf("component %s is not configured on this workstation", task.ComponentID))
+		batcher.Add("stderr", msg)
+		batcher.Flush()
+		d.failTask(context.Background(), task.ID, run.ID, msg)
 		return
 	}
 
-	repoCfg, err := config.LoadRepoConfig(binding.LocalPath)
+	batcher.Add("system", fmt.Sprintf("Task claimed by worker; preparing local repository (%s)...", binding.LocalPath))
+
+	repoCfg, err := d.loadRepoConfigWithTimeout(taskCtx, binding.LocalPath, batcher)
 	if err != nil {
-		d.logger.Printf("failed to load .aptask.json in %s: %v", binding.LocalPath, err)
-		d.failTask(parentCtx, task.ID, run.ID, fmt.Sprintf("failed to read %s: %v", config.RepoConfigFileName, err))
+		if errors.Is(taskCtx.Err(), context.Canceled) {
+			d.logger.Printf("task %s cancelled while loading repo config", task.ID)
+			batcher.Add("system", "Task cancelled while loading local repository config.")
+			batcher.Flush()
+			return
+		}
+		d.logger.Printf("failed to load %s in %s: %v", config.RepoConfigFileName, binding.LocalPath, err)
+		batcher.Add("stderr", fmt.Sprintf("Failed to load %s: %v", config.RepoConfigFileName, err))
+		batcher.Flush()
+		d.failTask(context.Background(), task.ID, run.ID, fmt.Sprintf("failed to read %s: %v", config.RepoConfigFileName, err))
 		return
 	}
 
@@ -441,15 +624,8 @@ func (d *Daemon) executeClaimedTask(parentCtx context.Context, claimed protocol.
 	if timeout <= 0 {
 		timeout = time.Duration(config.DefaultTimeoutMinutes) * time.Minute
 	}
-	taskCtx, cancel := context.WithTimeout(parentCtx, timeout)
-	defer cancel()
-
-	d.registerActiveTask(task.ID, cancel)
-	defer d.unregisterActiveTask(task.ID)
-	d.sendHeartbeat()
-
-	batcher := d.newLogBatcher(task.ID, run.ID)
-	defer batcher.Close()
+	runCtx, runCancel := context.WithTimeout(taskCtx, timeout)
+	defer runCancel()
 
 	slug := binding.ComponentSlug
 	if slug == "" {
@@ -460,7 +636,7 @@ func (d *Daemon) executeClaimedTask(parentCtx context.Context, claimed protocol.
 		baseBranch = config.DefaultBaseBranch
 	}
 
-	wtRes, err := d.worktrees.EnsureWorktree(taskCtx, worktree.EnsureOptions{
+	wtRes, err := d.worktrees.EnsureWorktree(runCtx, worktree.EnsureOptions{
 		RepoPath:       binding.LocalPath,
 		ComponentSlug:  slug,
 		TaskID:         task.ID,
@@ -475,9 +651,11 @@ func (d *Daemon) executeClaimedTask(parentCtx context.Context, claimed protocol.
 	if err != nil {
 		batcher.Add("stderr", fmt.Sprintf("Worktree setup failed: %v", err))
 		batcher.Flush()
-		if errors.Is(taskCtx.Err(), context.Canceled) {
+		if errors.Is(runCtx.Err(), context.Canceled) {
+			d.logger.Printf("task %s cancelled during worktree setup", task.ID)
 			return
 		}
+		d.logger.Printf("task %s worktree setup failed: %v", task.ID, err)
 		d.failTask(context.Background(), task.ID, run.ID, fmt.Sprintf("worktree setup failed: %v", err))
 		return
 	}
@@ -485,7 +663,7 @@ func (d *Daemon) executeClaimedTask(parentCtx context.Context, claimed protocol.
 	// Persist provisioned branch name on the server.
 	if wtRes.BranchName != "" && wtRes.BranchName != task.BranchName {
 		branch := wtRes.BranchName
-		if updated, err := d.client.UpdateTask(taskCtx, task.ID, protocol.WorkerTaskUpdateRequest{
+		if updated, err := d.client.UpdateTask(runCtx, task.ID, protocol.WorkerTaskUpdateRequest{
 			RunID:      run.ID,
 			BranchName: &branch,
 		}); err == nil {
@@ -495,32 +673,105 @@ func (d *Daemon) executeClaimedTask(parentCtx context.Context, claimed protocol.
 		}
 	}
 
-	execErr := d.executor.Execute(taskCtx, ExecutionContext{
-		Task:               task,
-		Component:          comp,
-		Run:                run,
-		Comments:           claimed.Comments,
-		Attachments:        claimed.Attachments,
-		RepoBinding:        binding,
-		RepoConfig:         repoCfg,
+	execErr := d.executor.Execute(runCtx, ExecutionContext{
+		Task:                   task,
+		Component:              comp,
+		Run:                    run,
+		Comments:               claimed.Comments,
+		Attachments:            claimed.Attachments,
+		RepoBinding:            binding,
+		RepoConfig:             repoCfg,
 		EffectiveModelTier:     claimed.EffectiveModelTier,
 		Model:                  claimed.Model,
 		Effort:                 claimed.Effort,
 		PreviousRunInterrupted: claimed.PreviousRunInterrupted,
 		WorktreePath:           wtRes.WorktreePath,
-		BranchName:         wtRes.BranchName,
-		Reused:             wtRes.Reused,
-		Log:                batcher.Add,
+		BranchName:             wtRes.BranchName,
+		Reused:                 wtRes.Reused,
+		Log:                    batcher.Add,
 	})
 	batcher.Flush()
 
-	if execErr != nil && !errors.Is(taskCtx.Err(), context.Canceled) {
+	if execErr != nil {
+		if errors.Is(runCtx.Err(), context.Canceled) {
+			d.logger.Printf("task %s cancelled", task.ID)
+			return
+		}
 		var alreadyReported *AlreadyReportedError
 		if !errors.As(execErr, &alreadyReported) {
 			d.logger.Printf("task %s execution failed: %v", task.ID, execErr)
 			d.failTask(context.Background(), task.ID, run.ID, execErr.Error())
 		} else {
 			d.logger.Printf("task %s ended with reported error: %v", task.ID, execErr)
+		}
+		return
+	}
+	d.logger.Printf("task %s run %s completed", task.ID, run.ID)
+}
+
+func (d *Daemon) loadRepoConfigWithTimeout(ctx context.Context, repoPath string, batcher *logBatcher) (protocol.RepoBindingConfig, error) {
+	type loadResult struct {
+		cfg protocol.RepoBindingConfig
+		err error
+	}
+	resCh := make(chan loadResult, 1)
+	go func() {
+		cfg, err := d.repoConfigLoader(repoPath)
+		resCh <- loadResult{cfg: cfg, err: err}
+	}()
+
+	tccFolder := config.MacOSTCCProtectedFolder(repoPath)
+
+	warnAfter := d.repoConfigWarnAfter
+	if warnAfter <= 0 {
+		warnAfter = defaultRepoConfigWarnAfter
+	}
+	timeout := d.repoConfigLoadTimeout
+	if timeout <= 0 {
+		timeout = defaultRepoConfigLoadTimeout
+	}
+
+	warnTimer := time.NewTimer(warnAfter)
+	defer warnTimer.Stop()
+	timeoutTimer := time.NewTimer(timeout)
+	defer timeoutTimer.Stop()
+
+	warned := false
+	for {
+		select {
+		case res := <-resCh:
+			return res.cfg, res.err
+		case <-ctx.Done():
+			return protocol.RepoBindingConfig{}, ctx.Err()
+		case <-warnTimer.C:
+			if !warned {
+				warned = true
+				var msg string
+				if tccFolder != "" {
+					msg = fmt.Sprintf(
+						"Still waiting to read %s in %s — macOS may be blocking background daemon access to ~/%s with a Privacy & Security permission prompt. Approve the prompt on the Mac (or grant Full Disk Access / move repos out of ~/%s).",
+						config.RepoConfigFileName, repoPath, tccFolder, tccFolder,
+					)
+				} else {
+					msg = fmt.Sprintf("Still waiting to read %s in %s (filesystem access is unusually slow or blocked)...", config.RepoConfigFileName, repoPath)
+				}
+				d.logger.Printf("warning: %s", msg)
+				if batcher != nil {
+					batcher.Add("stderr", msg)
+					batcher.Flush()
+				}
+			}
+		case <-timeoutTimer.C:
+			if tccFolder != "" {
+				return protocol.RepoBindingConfig{}, fmt.Errorf(
+					"timed out after %s reading %s in %s (likely blocked by macOS ~/%s Privacy & Security prompt for background launchd service; approve access on the Mac or move the repo outside ~/%s)",
+					timeout.Round(time.Second), config.RepoConfigFileName, repoPath, tccFolder, tccFolder,
+				)
+			}
+			return protocol.RepoBindingConfig{}, fmt.Errorf(
+				"timed out after %s reading %s in %s",
+				timeout.Round(time.Second), config.RepoConfigFileName, repoPath,
+			)
 		}
 	}
 }
@@ -562,7 +813,12 @@ func (d *Daemon) cleanupTaskWorktree(ctx context.Context, p protocol.WorktreeCle
 	cleanCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	if binding, ok := d.cfg.FindRepoByComponentID(p.ComponentID); ok {
+	binding, ok := d.findRepoByComponentID(p.ComponentID)
+	if !ok {
+		d.reloadConfig(false, false)
+		binding, ok = d.findRepoByComponentID(p.ComponentID)
+	}
+	if ok {
 		wtPath := d.worktrees.WorktreePath(binding.ComponentSlug, p.TaskID)
 		if _, err := os.Stat(wtPath); errors.Is(err, os.ErrNotExist) {
 			return

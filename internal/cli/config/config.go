@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"aptask/internal/protocol"
@@ -198,4 +199,47 @@ func SaveRepoConfig(repoPath string, cfg protocol.RepoBindingConfig) error {
 	data = append(data, '\n')
 	path := filepath.Join(repoPath, RepoConfigFileName)
 	return os.WriteFile(path, data, 0o644)
+}
+
+// MacOSTCCProtectedFolder returns the macOS TCC-protected folder name ("Desktop", "Documents",
+// or "Downloads") if path resides inside one of them on darwin, or "" otherwise.
+// Background launchd daemons accessing these folders trigger macOS Privacy & Security prompts
+// that can block open() indefinitely when running headless.
+func MacOSTCCProtectedFolder(path string) string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return DetectMacOSTCCFolder(path, home)
+}
+
+// DetectMacOSTCCFolder checks whether path is inside Desktop, Documents, or Downloads under homeDir.
+func DetectMacOSTCCFolder(path, homeDir string) string {
+	path = strings.TrimSpace(path)
+	homeDir = strings.TrimSpace(homeDir)
+	if path == "" || homeDir == "" {
+		return ""
+	}
+	cleanPath := filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(cleanPath); err == nil {
+		cleanPath = resolved
+	}
+	cleanHome := filepath.Clean(homeDir)
+	if resolved, err := filepath.EvalSymlinks(cleanHome); err == nil {
+		cleanHome = resolved
+	}
+	for _, folder := range []string{"Desktop", "Documents", "Downloads"} {
+		protected := filepath.Join(cleanHome, folder)
+		rel, err := filepath.Rel(protected, cleanPath)
+		if err != nil {
+			continue
+		}
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return folder
+		}
+	}
+	return ""
 }

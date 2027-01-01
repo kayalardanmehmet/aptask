@@ -634,3 +634,270 @@ printf '%s\n' '{"type":"result","conversation_id":"conv_e2e_1","result":"Need ch
 		t.Fatalf("expected local .aptask/session.json with conv_cancel_99, got meta=%+v err=%v", meta, err)
 	}
 }
+
+func TestDaemonHotReloadsNewRepoBindingWithoutRestart(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "aptask.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv := server.New(server.Config{
+		DBPath:        dbPath,
+		AdminEmail:    "admin@example.com",
+		AdminName:     "Admin",
+		AdminPassword: "password1234",
+	}, st)
+	if err := srv.BootstrapAdmin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() {
+		srv.Shutdown()
+		ts.Close()
+	})
+
+	var loginOut struct{ Token string `json:"token"` }
+	doAPI(t, http.MethodPost, ts.URL+"/api/auth/login", "", map[string]string{
+		"email": "admin@example.com", "password": "password1234",
+	}, &loginOut)
+
+	var projOut struct{ Project protocol.Project `json:"project"` }
+	doAPI(t, http.MethodPost, ts.URL+"/api/projects", loginOut.Token, map[string]any{
+		"name": "Kuyum",
+		"components": []map[string]string{
+			{"name": "Default", "slug": "default", "default_branch": "main"},
+		},
+	}, &projOut)
+	comp := projOut.Project.Components[0]
+
+	var wrkOut struct {
+		Worker protocol.Worker `json:"worker"`
+		Token  string          `json:"token"`
+	}
+	doAPI(t, http.MethodPost, ts.URL+"/api/workers", loginOut.Token, map[string]any{
+		"name": "mac-mini",
+	}, &wrkOut)
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	wtDir := filepath.Join(t.TempDir(), "worktrees")
+	t.Setenv(config.EnvConfigPathOverride, cfgPath)
+
+	var outBuf bytes.Buffer
+	if err := cli.RunLogin([]string{"--server", ts.URL, "--token", wrkOut.Token, "--worktrees-dir", wtDir}, strings.NewReader(""), &outBuf); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	cfg, err := config.LoadGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Repos) != 0 {
+		t.Fatalf("expected 0 repos initially, got %d", len(cfg.Repos))
+	}
+
+	// Start daemon BEFORE running `aptask init` in the repo.
+	apiClient := client.New(cfg.ServerURL, cfg.WorkerToken)
+	execStub := &testExecutor{
+		client:     apiClient,
+		executedCh: make(chan daemon.ExecutionContext, 2),
+		cancelled:  make(chan string, 2),
+	}
+	d := daemon.New(daemon.Options{
+		Config:               cfg,
+		ConfigLoader:         config.LoadGlobal,
+		ConfigReloadInterval: 100 * time.Millisecond,
+		Client:               apiClient,
+		Worktrees:            worktree.NewManager(cfg.WorktreesDir),
+		Executor:             execStub,
+		HeartbeatInterval:    200 * time.Millisecond,
+		PollInterval:         5 * time.Second,
+	})
+	daemonCtx, daemonCancel := context.WithCancel(context.Background())
+	daemonDone := make(chan error, 1)
+	go func() { daemonDone <- d.Run(daemonCtx) }()
+	t.Cleanup(func() {
+		daemonCancel()
+		<-daemonDone
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !srv.Hub().IsWorkerConnected(wrkOut.Worker.ID) {
+		if time.Now().After(deadline) {
+			t.Fatal("daemon did not connect to WS hub")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Bind a brand new repository while the daemon is already running.
+	repoDir := initGitRepo(t)
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(repoDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	outBuf.Reset()
+	if err := cli.RunInit([]string{
+		"--non-interactive",
+		"--component", comp.ID,
+		"--runner", "agy",
+	}, strings.NewReader(""), &outBuf); err != nil {
+		t.Fatalf("RunInit while daemon running: %v", err)
+	}
+
+	// Create a ready task for the newly bound component; daemon should hot-reload & claim it without restart.
+	var taskOut struct{ Task protocol.Task `json:"task"` }
+	if code := doAPI(t, http.MethodPost, ts.URL+"/api/tasks", loginOut.Token, map[string]any{
+		"project_id":   projOut.Project.ID,
+		"component_id": comp.ID,
+		"title":        "Picked up after hot reload",
+		"status":       "ready",
+	}, &taskOut); code != http.StatusCreated {
+		t.Fatalf("create task code = %d", code)
+	}
+
+	select {
+	case ec := <-execStub.executedCh:
+		if ec.Task.ID != taskOut.Task.ID {
+			t.Fatalf("expected task %s, got %s", taskOut.Task.ID, ec.Task.ID)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for running daemon to hot-reload config and claim task")
+	}
+}
+
+func TestDaemonRepoConfigLoadTimeoutReportsFailureAndLogs(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "aptask.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv := server.New(server.Config{
+		DBPath:        dbPath,
+		AdminEmail:    "admin@example.com",
+		AdminName:     "Admin",
+		AdminPassword: "password1234",
+	}, st)
+	if err := srv.BootstrapAdmin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() {
+		srv.Shutdown()
+		ts.Close()
+	})
+
+	var loginOut struct{ Token string `json:"token"` }
+	doAPI(t, http.MethodPost, ts.URL+"/api/auth/login", "", map[string]string{
+		"email": "admin@example.com", "password": "password1234",
+	}, &loginOut)
+
+	var projOut struct{ Project protocol.Project `json:"project"` }
+	doAPI(t, http.MethodPost, ts.URL+"/api/projects", loginOut.Token, map[string]any{
+		"name": "Stalled",
+		"components": []map[string]string{
+			{"name": "Default", "slug": "default", "default_branch": "main"},
+		},
+	}, &projOut)
+	comp := projOut.Project.Components[0]
+
+	var wrkOut struct {
+		Worker protocol.Worker `json:"worker"`
+		Token  string          `json:"token"`
+	}
+	doAPI(t, http.MethodPost, ts.URL+"/api/workers", loginOut.Token, map[string]any{
+		"name": "mac-mini",
+	}, &wrkOut)
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	wtDir := filepath.Join(t.TempDir(), "worktrees")
+	t.Setenv(config.EnvConfigPathOverride, cfgPath)
+
+	var outBuf bytes.Buffer
+	if err := cli.RunLogin([]string{"--server", ts.URL, "--token", wrkOut.Token, "--worktrees-dir", wtDir}, strings.NewReader(""), &outBuf); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	repoDir := initGitRepo(t)
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(repoDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := cli.RunInit([]string{"--non-interactive", "--component", comp.ID, "--runner", "agy"}, strings.NewReader(""), &outBuf); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	cfg, err := config.LoadGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an OS-blocked open() syscall (such as macOS TCC Desktop prompt).
+	unblock := make(chan struct{})
+	t.Cleanup(func() { close(unblock) })
+
+	apiClient := client.New(cfg.ServerURL, cfg.WorkerToken)
+	d := daemon.New(daemon.Options{
+		Config: cfg,
+		RepoConfigLoader: func(repoPath string) (protocol.RepoBindingConfig, error) {
+			<-unblock
+			return protocol.RepoBindingConfig{}, context.DeadlineExceeded
+		},
+		RepoConfigWarnAfter:   80 * time.Millisecond,
+		RepoConfigLoadTimeout: 250 * time.Millisecond,
+		Client:                apiClient,
+		Worktrees:             worktree.NewManager(cfg.WorktreesDir),
+		HeartbeatInterval:     200 * time.Millisecond,
+		PollInterval:          5 * time.Second,
+	})
+	daemonCtx, daemonCancel := context.WithCancel(context.Background())
+	daemonDone := make(chan error, 1)
+	go func() { daemonDone <- d.Run(daemonCtx) }()
+	t.Cleanup(func() {
+		daemonCancel()
+		<-daemonDone
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !srv.Hub().IsWorkerConnected(wrkOut.Worker.ID) {
+		if time.Now().After(deadline) {
+			t.Fatal("daemon did not connect to WS hub")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	var taskOut struct{ Task protocol.Task `json:"task"` }
+	if code := doAPI(t, http.MethodPost, ts.URL+"/api/tasks", loginOut.Token, map[string]any{
+		"project_id":   projOut.Project.ID,
+		"component_id": comp.ID,
+		"title":        "Blocked Repo Open",
+		"status":       "ready",
+	}, &taskOut); code != http.StatusCreated {
+		t.Fatalf("create task code = %d", code)
+	}
+
+	// Task should fail cleanly with a timeout error and visible Live Logs instead of hanging forever.
+	var detail protocol.TaskDetail
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		doAPI(t, http.MethodGet, ts.URL+"/api/tasks/"+taskOut.Task.ID, loginOut.Token, nil, &detail)
+		if detail.Task.Status == protocol.TaskStatusFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected task to fail on blocked repo config load; got status=%s", detail.Task.Status)
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if !strings.Contains(detail.Task.ResultSummary, "timed out") {
+		t.Fatalf("expected timeout in result_summary, got %q", detail.Task.ResultSummary)
+	}
+
+	var logsOut struct{ Logs []protocol.TaskLog `json:"logs"` }
+	doAPI(t, http.MethodGet, ts.URL+"/api/tasks/"+taskOut.Task.ID+"/logs", loginOut.Token, nil, &logsOut)
+	if len(logsOut.Logs) < 2 {
+		t.Fatalf("expected claim & warning/error logs streamed to Live Logs, got %d log(s)", len(logsOut.Logs))
+	}
+}

@@ -296,6 +296,13 @@ func RunInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "\nBound %s -> %s / %s (%s)\n", repoRoot, chosen.project.Name, chosen.component.Name, chosen.component.ID)
 	fmt.Fprintf(stdout, "Wrote %s (runner=%s, default_branch=%s [from server], auto_pr=%v, timeout=%dm)\n",
 		filepath.Join(repoRoot, config.RepoConfigFileName), runnerType, compBranch, autoPR, timeoutMin)
+
+	if pid := notifyRunningServiceReload(); pid > 0 {
+		fmt.Fprintf(stdout, "Signaled running aptask daemon (PID %d) to reload repository bindings.\n", pid)
+	}
+	if folder := config.MacOSTCCProtectedFolder(repoRoot); folder != "" {
+		printMacOSTCCWarning(stdout, folder)
+	}
 	return nil
 }
 
@@ -339,6 +346,7 @@ func RunStatus(args []string, stdout io.Writer) error {
 	if len(cfg.Repos) == 0 {
 		fmt.Fprintln(stdout, "  (none — run 'aptask init' inside a git repository)")
 	}
+	tccFolders := make(map[string]struct{})
 	for _, r := range cfg.Repos {
 		state := "ok"
 		runner := "-"
@@ -347,8 +355,17 @@ func RunStatus(args []string, stdout io.Writer) error {
 		} else {
 			runner = string(rc.Runner)
 		}
+		if folder := config.MacOSTCCProtectedFolder(r.LocalPath); folder != "" {
+			tccFolders[folder] = struct{}{}
+		}
 		fmt.Fprintf(stdout, "  - %s / %s [%s] runner=%s path=%s (%s)\n",
 			r.ProjectName, r.ComponentName, r.ComponentID, runner, r.LocalPath, state)
+	}
+	if len(tccFolders) > 0 {
+		for folder := range tccFolders {
+			printMacOSTCCWarning(stdout, folder)
+			break
+		}
 	}
 
 	wtMgr := worktree.NewManager(cfg.WorktreesDir)
@@ -471,10 +488,15 @@ func RunDaemon(args []string, stdout io.Writer) error {
 
 	api := client.New(cfg.ServerURL, cfg.WorkerToken)
 	d := daemon.New(daemon.Options{
-		Config:    cfg,
-		Client:    api,
-		Worktrees: worktree.NewManager(cfg.WorktreesDir),
+		Config:       cfg,
+		ConfigLoader: config.LoadGlobal,
+		Client:       api,
+		Worktrees:    worktree.NewManager(cfg.WorktreesDir),
 	})
+	stopReload := watchReloadSignal(ctx, func() {
+		d.ReloadConfig()
+	})
+	defer stopReload()
 	return d.Run(ctx)
 }
 
@@ -657,7 +679,8 @@ func RunService(args []string, stdout, stderr io.Writer) error {
 
 	switch sub {
 	case "install":
-		if _, err := config.LoadGlobal(); err != nil {
+		cfg, err := config.LoadGlobal()
+		if err != nil {
 			return fmt.Errorf("cannot install service before logging in: %w", err)
 		}
 		if err := mgr.Install(ctx); err != nil {
@@ -666,6 +689,12 @@ func RunService(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintf(stdout, "Installed and started aptask background service.\n")
 		fmt.Fprintf(stdout, "  Service file: %s\n", mgr.ServicePath())
 		fmt.Fprintf(stdout, "  Log file:     %s\n", mgr.LogPath())
+		for _, r := range cfg.Repos {
+			if folder := config.MacOSTCCProtectedFolder(r.LocalPath); folder != "" {
+				printMacOSTCCWarning(stdout, folder)
+				break
+			}
+		}
 		return nil
 
 	case "uninstall":
@@ -899,4 +928,37 @@ func normalizeRepoURL(u string) string {
 	u = strings.TrimPrefix(u, "git@")
 	u = strings.ReplaceAll(u, ":", "/")
 	return strings.TrimRight(u, "/")
+}
+
+func notifyRunningServiceReload() int {
+	// Never signal the host's background OS service when using an explicit config path override (e.g. tests).
+	if strings.TrimSpace(os.Getenv(config.EnvConfigPathOverride)) != "" {
+		return 0
+	}
+	opts, err := service.ResolveDefaultOptions()
+	if err != nil {
+		return 0
+	}
+	mgr, err := service.New(opts)
+	if err != nil {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	st, err := mgr.Status(ctx)
+	if err != nil || !st.Running || st.PID <= 0 {
+		return 0
+	}
+	if err := signalProcessReload(st.PID); err != nil {
+		return 0
+	}
+	return st.PID
+}
+
+func printMacOSTCCWarning(w io.Writer, folder string) {
+	fmt.Fprintf(w, "\nWarning (macOS): this repository is inside ~/%s, which is TCC-protected.\n", folder)
+	fmt.Fprintf(w, "  Background launchd daemons accessing ~/%s trigger a macOS Privacy & Security prompt\n", folder)
+	fmt.Fprintf(w, "  that can stall tasks when running headless (and may re-prompt after `aptask update`).\n")
+	fmt.Fprintf(w, "  Tip: approve Desktop/Documents/Downloads or Full Disk Access for aptask in System Settings,\n")
+	fmt.Fprintf(w, "  or keep bound repositories outside ~/%s (e.g. ~/dev or ~/projects).\n", folder)
 }
