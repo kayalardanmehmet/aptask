@@ -79,6 +79,8 @@ interface AppStoreValue {
 
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
+  refreshing: boolean;
+  refreshAll: (opts?: { reconnectWS?: boolean; silent?: boolean }) => Promise<void>;
   refreshProjects: () => Promise<Project[]>;
   refreshTasks: (projectId?: string | null) => Promise<void>;
   refreshWorkers: () => Promise<void>;
@@ -141,6 +143,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [openTaskLoading, setOpenTaskLoading] = useState(false);
   const [openTaskLogs, setOpenTaskLogs] = useState<TaskLog[]>([]);
   const [openTaskLogsLoading, setOpenTaskLogsLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -149,6 +152,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const openTaskIdRef = useRef<string | null>(openTaskId);
   openTaskIdRef.current = openTaskId;
   const lastLogIdRef = useRef<number>(0);
+  const wsClientRef = useRef<ClientWebSocket | null>(null);
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
 
   const pushToast = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -263,6 +268,57 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       await loadOpenTask(openTaskIdRef.current, true);
     }
   }, [loadOpenTask]);
+
+  const refreshAll = useCallback(
+    async (opts?: { reconnectWS?: boolean; silent?: boolean }) => {
+      if (refreshInFlightRef.current) {
+        return refreshInFlightRef.current;
+      }
+
+      const silent = opts?.silent ?? false;
+      const reconnectWS = opts?.reconnectWS ?? !silent;
+
+      const run = (async () => {
+        const startedAt = Date.now();
+        if (!silent) {
+          setRefreshing(true);
+        }
+        try {
+          if (reconnectWS) {
+            wsClientRef.current?.reconnect(true);
+          }
+
+          const jobs: Promise<unknown>[] = [
+            refreshProjects(),
+            refreshWorkers(),
+            refreshUsers(),
+            refreshWorkspaceSettings(),
+          ];
+          if (activeProjectIdRef.current) {
+            jobs.push(refreshTasks(activeProjectIdRef.current));
+          }
+          if (openTaskIdRef.current) {
+            jobs.push(loadOpenTask(openTaskIdRef.current, true));
+          }
+
+          await Promise.allSettled(jobs);
+        } finally {
+          if (!silent) {
+            const elapsed = Date.now() - startedAt;
+            if (elapsed < 350) {
+              await new Promise((resolve) => window.setTimeout(resolve, 350 - elapsed));
+            }
+            setRefreshing(false);
+          }
+          refreshInFlightRef.current = null;
+        }
+      })();
+
+      refreshInFlightRef.current = run;
+      return run;
+    },
+    [refreshProjects, refreshWorkers, refreshUsers, refreshWorkspaceSettings, refreshTasks, loadOpenTask]
+  );
 
   // Fetch open task detail & logs whenever openTaskId changes.
   useEffect(() => {
@@ -453,18 +509,21 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       onEvent: handleEvent,
       onStateChange: setWsState,
       onReconnect: () => {
-        refreshProjects().catch(() => {});
-        refreshWorkers().catch(() => {});
-        refreshWorkspaceSettings().catch(() => {});
-        refreshTasks(activeProjectIdRef.current).catch(() => {});
-        if (openTaskIdRef.current) {
-          loadOpenTask(openTaskIdRef.current, true).catch(() => {});
-        }
+        refreshAll({ reconnectWS: false, silent: true }).catch(() => {});
+      },
+      onWake: () => {
+        refreshAll({ reconnectWS: false, silent: true }).catch(() => {});
       },
     });
+    wsClientRef.current = client;
     client.start();
-    return () => client.stop();
-  }, [user, refreshProjects, refreshWorkers, refreshWorkspaceSettings, refreshTasks, loadOpenTask]);
+    return () => {
+      if (wsClientRef.current === client) {
+        wsClientRef.current = null;
+      }
+      client.stop();
+    };
+  }, [user, refreshWorkers, refreshAll]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     const res = await api.login(email, password);
@@ -534,6 +593,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         dismissToast,
         signIn,
         signOut,
+        refreshing,
+        refreshAll,
         refreshProjects,
         refreshTasks,
         refreshWorkers,

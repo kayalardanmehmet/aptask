@@ -6,6 +6,7 @@ interface ClientWSOptions {
   onEvent: (envelope: WSEnvelope) => void;
   onStateChange: (state: WSConnectionState) => void;
   onReconnect?: () => void;
+  onWake?: () => void;
 }
 
 export class ClientWebSocket {
@@ -13,6 +14,8 @@ export class ClientWebSocket {
   private closed = false;
   private attempt = 0;
   private hasConnectedOnce = false;
+  private suppressReconnectCallback = false;
+  private hiddenAt: number | null = null;
   private reconnectTimer: number | null = null;
   private opts: ClientWSOptions;
 
@@ -23,6 +26,7 @@ export class ClientWebSocket {
   start() {
     this.closed = false;
     window.addEventListener('online', this.handleWake);
+    window.addEventListener('pageshow', this.handlePageShow);
     document.addEventListener('visibilitychange', this.handleVisibility);
     this.connect();
   }
@@ -30,6 +34,7 @@ export class ClientWebSocket {
   stop() {
     this.closed = true;
     window.removeEventListener('online', this.handleWake);
+    window.removeEventListener('pageshow', this.handlePageShow);
     document.removeEventListener('visibilitychange', this.handleVisibility);
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
@@ -46,6 +51,33 @@ export class ClientWebSocket {
     this.opts.onStateChange('disconnected');
   }
 
+  /**
+   * Forces a fresh WebSocket connection (healing half-open iOS PWA sockets).
+   * When silent=true, skips triggering onReconnect on open (caller already refreshed data).
+   */
+  reconnect(silent = false) {
+    if (this.closed) return;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+      return;
+    }
+    if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      try {
+        old.close(1000, 'client refresh');
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    this.suppressReconnectCallback = silent;
+    this.attempt = 0;
+    this.connect();
+  }
+
   private handleWake = () => {
     if (this.closed) return;
     if (!this.ws || this.ws.readyState === WebSocket.CLOSED) {
@@ -55,12 +87,34 @@ export class ClientWebSocket {
       }
       this.attempt = 0;
       this.connect();
+    } else {
+      this.opts.onWake?.();
     }
   };
 
+  private handlePageShow = (event: PageTransitionEvent) => {
+    if (this.closed || !event.persisted) return;
+    this.handleWake();
+  };
+
   private handleVisibility = () => {
+    if (this.closed) return;
+    if (document.visibilityState === 'hidden') {
+      this.hiddenAt = Date.now();
+      return;
+    }
     if (document.visibilityState === 'visible') {
-      this.handleWake();
+      const hiddenMs = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
+      this.hiddenAt = null;
+
+      if (!this.ws || this.ws.readyState === WebSocket.CLOSED) {
+        this.handleWake();
+      } else if (hiddenMs >= 15000) {
+        // iOS standalone PWAs often keep a half-open socket after sleep/backgrounding.
+        this.reconnect(false);
+      } else if (hiddenMs >= 3000) {
+        this.opts.onWake?.();
+      }
     }
   };
 
@@ -83,10 +137,12 @@ export class ClientWebSocket {
     ws.onopen = () => {
       if (this.closed || this.ws !== ws) return;
       const reconnected = this.hasConnectedOnce;
+      const suppress = this.suppressReconnectCallback;
       this.hasConnectedOnce = true;
+      this.suppressReconnectCallback = false;
       this.attempt = 0;
       this.opts.onStateChange('connected');
-      if (reconnected) {
+      if (reconnected && !suppress) {
         this.opts.onReconnect?.();
       }
     };

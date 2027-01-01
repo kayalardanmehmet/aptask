@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Paperclip,
   Play,
+  RefreshCw,
   RotateCcw,
   Send,
   Square,
@@ -67,6 +68,8 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
     upsertTaskLocal,
     removeTaskLocal,
     refreshOpenTask,
+    refreshing,
+    refreshAll,
     pushToast,
   } = useAppStore();
 
@@ -361,6 +364,17 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                 </div>
 
                 <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => refreshAll({ reconnectWS: true })}
+                    disabled={refreshing}
+                    className="p-1.5 rounded-lg transition-colors disabled:opacity-60"
+                    style={{ color: 'var(--text-muted)' }}
+                    title={t('refresh')}
+                    aria-label={t('refresh')}
+                  >
+                    <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+                  </button>
                   <ConfirmInline
                     prompt={t('deleteTaskConfirm', { seq: task.seq_num })}
                     triggerLabel={t('deleteTaskLabel')}

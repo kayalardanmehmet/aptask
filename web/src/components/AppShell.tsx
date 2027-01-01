@@ -7,6 +7,7 @@ import {
   Monitor,
   Moon,
   Plus,
+  RefreshCw,
   Settings,
   Sun,
   Users,
@@ -41,6 +42,8 @@ export function AppShell() {
     workers,
     openTask,
     signOut,
+    refreshing,
+    refreshAll,
   } = useAppStore();
 
   const [showCreateProject, setShowCreateProject] = useState(false);
@@ -143,17 +146,30 @@ export function AppShell() {
             <span className="text-sm font-semibold tracking-tight">aptask</span>
           </button>
 
-          <span
-            className="inline-flex items-center gap-1.5 text-[11px] font-medium"
-            style={{ color: 'var(--text-muted)' }}
-            title={wsBadge.label}
-          >
+          <div className="flex items-center gap-1.5">
             <span
-              className={`w-1.5 h-1.5 rounded-full ${wsState === 'reconnecting' ? 'animate-pulse-soft' : ''}`}
-              style={{ backgroundColor: wsBadge.color }}
-            />
-            <span>{wsBadge.label}</span>
-          </span>
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium"
+              style={{ color: 'var(--text-muted)' }}
+              title={wsBadge.label}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${wsState === 'reconnecting' ? 'animate-pulse-soft' : ''}`}
+                style={{ backgroundColor: wsBadge.color }}
+              />
+              <span>{wsBadge.label}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => refreshAll({ reconnectWS: true })}
+              disabled={refreshing}
+              className="p-1 rounded-md transition-colors disabled:opacity-60"
+              style={{ color: 'var(--text-muted)' }}
+              title={t('refresh')}
+              aria-label={t('refresh')}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
 
         {/* Navigation + Projects */}
@@ -359,7 +375,7 @@ export function AppShell() {
                 aria-label={t('selectProject')}
                 value={activeProject?.id || ''}
                 onChange={(e) => selectProject(e.target.value, 'board')}
-                className="rounded-lg border px-2 py-1 text-sm font-semibold truncate max-w-[170px]"
+                className="rounded-lg border px-2 py-1 text-sm font-semibold truncate max-w-[135px] sm:max-w-[200px]"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-subtle)',
@@ -377,7 +393,7 @@ export function AppShell() {
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             {activeProject && route.section === 'board' && (
               <button
                 type="button"
@@ -389,6 +405,17 @@ export function AppShell() {
                 <span>{t('newTask')}</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => refreshAll({ reconnectWS: true })}
+              disabled={refreshing}
+              className="p-2 rounded-lg transition-colors disabled:opacity-60"
+              style={{ color: 'var(--text-secondary)' }}
+              title={t('refresh')}
+              aria-label={t('refresh')}
+            >
+              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
