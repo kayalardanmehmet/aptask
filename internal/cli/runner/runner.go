@@ -24,6 +24,7 @@ const (
 // ParsedOutcome is the structured result extracted from the AI agent's final response.
 type ParsedOutcome struct {
 	Status        OutcomeStatus `json:"status"`
+	ShortSummary  string        `json:"short_summary,omitempty"`
 	Summary       string        `json:"summary"`
 	Question      string        `json:"question"`
 	CommitMessage string        `json:"commit_message"`

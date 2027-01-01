@@ -27,8 +27,8 @@ func writeExecutableScript(t *testing.T, body string) string {
 
 func TestBuildPromptsAndParseOutcome(t *testing.T) {
 	sys := runner.BuildSystemPrompt("/tmp/wt/task-1", "main", "aptask/task-1-fix")
-	if !strings.Contains(sys, "git push --force") || !strings.Contains(sys, "aptask-result") || !strings.Contains(sys, "same language used by the user") {
-		t.Fatalf("system prompt missing guardrails, language rule, or result block instructions:\n%s", sys)
+	if !strings.Contains(sys, "git push --force") || !strings.Contains(sys, "aptask-result") || !strings.Contains(sys, "short_summary") || !strings.Contains(sys, "same language used by the user") {
+		t.Fatalf("system prompt missing guardrails, short_summary, language rule, or result block instructions:\n%s", sys)
 	}
 
 	initPrompt := runner.BuildTaskPrompt(runner.PromptInput{
@@ -89,14 +89,21 @@ func TestBuildPromptsAndParseOutcome(t *testing.T) {
 		t.Fatalf("expected recovery note in initial recovery prompt, got:\n%s", recoveryInitialPrompt)
 	}
 
-	// ParseOutcome: explicit aptask-result block (last block wins), including attachments.
-	raw := "Thinking...\n```aptask-result\n{\"status\":\"needs_input\",\"question\":\"old\"}\n```\nDone!\n```aptask-result\n{\"status\":\"completed\",\"summary\":\"Fixed nil dereference\",\"commit_message\":\"fix: guard empty cart\",\"attachments\":[\".aptask/outputs/after.png\",\"test/golden.png\",\".aptask/outputs/after.png\",\" \"]}\n```"
+	// ParseOutcome: explicit aptask-result block (last block wins), including short_summary and attachments.
+	raw := "Thinking...\n```aptask-result\n{\"status\":\"needs_input\",\"question\":\"old\"}\n```\nDone!\n```aptask-result\n{\"status\":\"completed\",\"short_summary\":\"Guarded empty cart to prevent checkout crash.\",\"summary\":\"### Fix\\n- Fixed nil dereference in checkout handler\",\"commit_message\":\"fix: guard empty cart\",\"attachments\":[\".aptask/outputs/after.png\",\"test/golden.png\",\".aptask/outputs/after.png\",\" \"]}\n```"
 	out := runner.ParseOutcome(raw, 7, "Fix checkout crash")
-	if !out.Structured || out.Status != runner.OutcomeCompleted || out.Summary != "Fixed nil dereference" || out.CommitMessage != "fix: guard empty cart" {
+	if !out.Structured || out.Status != runner.OutcomeCompleted || out.ShortSummary != "Guarded empty cart to prevent checkout crash." || !strings.Contains(out.Summary, "Fixed nil dereference") || out.CommitMessage != "fix: guard empty cart" {
 		t.Fatalf("unexpected parsed outcome: %+v", out)
 	}
 	if len(out.Attachments) != 2 || out.Attachments[0] != ".aptask/outputs/after.png" || out.Attachments[1] != "test/golden.png" {
 		t.Fatalf("unexpected parsed attachments: %+v", out.Attachments)
+	}
+
+	// ParseOutcome: completed with only short_summary falls back to populating summary as well.
+	shortOnlyRaw := "```aptask-result\n{\"status\":\"completed\",\"short_summary\":\"Updated banner spacing.\"}\n```"
+	shortOnlyOut := runner.ParseOutcome(shortOnlyRaw, 7, "Fix checkout crash")
+	if !shortOnlyOut.Structured || shortOnlyOut.ShortSummary != "Updated banner spacing." || shortOnlyOut.Summary != "Updated banner spacing." {
+		t.Fatalf("unexpected short_summary-only outcome: %+v", shortOnlyOut)
 	}
 
 	// ParseOutcome: needs_input.

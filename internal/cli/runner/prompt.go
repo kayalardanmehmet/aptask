@@ -28,6 +28,7 @@ const resultContractInstructions = `When you finish your turn, you MUST conclude
 ` + "```aptask-result" + `
 {
   "status": "completed",
+  "short_summary": "1-2 plain-text sentences (no markdown) summarizing the outcome for the top review banner",
   "summary": "Concise markdown summary of changes made and tests/checks run",
   "question": "",
   "commit_message": "feat: concise imperative commit message",
@@ -38,7 +39,8 @@ const resultContractInstructions = `When you finish your turn, you MUST conclude
 Rules for the result block:
 - Set "status" to "completed" when the requested work is finished and ready for human review.
 - Set "status" to "needs_input" ONLY when a genuine ambiguity or missing decision blocks you from proceeding safely; put your clear, specific question in "question" and keep "summary" brief.
-- Write "summary" and "question" in the same language used by the user in the task title, description, and latest user comments (e.g., respond in Turkish if the task/comments are written in Turkish). Keep "commit_message" concise and imperative in English (or matching the repository's git commit convention).
+- For "completed" results, write "short_summary" as 1-2 brief plain-text sentences (max ~240 characters, no markdown headings, bullets, or backticks) for the compact review banner and push notification; put full markdown details, file lists, and verification steps in "summary". Leave "short_summary" empty when "status" is "needs_input".
+- Write "short_summary", "summary", and "question" in the same language used by the user in the task title, description, and latest user comments (e.g., respond in Turkish if the task/comments are written in Turkish). Keep "commit_message" concise and imperative in English (or matching the repository's git commit convention).
 - Keep "commit_message" short, imperative, and single-line (no quotes or shell metacharacters).
 - To attach screenshots, golden test images, logs, or output files to your reply so the team can view them directly in the aptask UI, save them inside this worktree (e.g. under ` + "`.aptask/outputs/`" + `, which is gitignored automatically, or any worktree path such as a golden test PNG) and list their worktree-relative paths in "attachments" (e.g. ` + "`[\".aptask/outputs/after.png\"]`" + ` or ` + "`[\"test/goldens/wallet.png\"]`" + `). aptask automatically uploads them and links them to your comment. Supported formats: PNG, JPEG, WebP, GIF, PDF, TXT, MD, JSON, CSV, YAML, XML.`
 
@@ -289,6 +291,7 @@ func decodeOutcomeJSON(raw, defaultCommit string) (ParsedOutcome, bool) {
 		return ParsedOutcome{}, false
 	}
 
+	parsed.ShortSummary = strings.TrimSpace(parsed.ShortSummary)
 	parsed.Summary = strings.TrimSpace(parsed.Summary)
 	parsed.Question = strings.TrimSpace(parsed.Question)
 	parsed.CommitMessage = sanitizeCommitMessage(parsed.CommitMessage, defaultCommit)
@@ -318,7 +321,11 @@ func decodeOutcomeJSON(raw, defaultCommit string) (ParsedOutcome, bool) {
 		}
 	}
 	if parsed.Status == OutcomeCompleted && parsed.Summary == "" {
-		parsed.Summary = "Completed task changes."
+		if parsed.ShortSummary != "" {
+			parsed.Summary = parsed.ShortSummary
+		} else {
+			parsed.Summary = "Completed task changes."
+		}
 	}
 	return parsed, true
 }

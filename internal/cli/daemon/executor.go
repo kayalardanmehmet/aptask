@@ -318,6 +318,10 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 	if summary == "" {
 		summary = "Completed task changes."
 	}
+	bannerSummary := strings.TrimSpace(res.Outcome.ShortSummary)
+	if bannerSummary == "" {
+		bannerSummary = summary
+	}
 	comment := buildInReviewComment(summary, deliv)
 	uploadedIDs := e.uploadOutcomeAttachments(ec, res.Outcome.Attachments)
 
@@ -327,7 +331,7 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 		req := protocol.WorkerTaskUpdateRequest{
 			RunID:           ec.Run.ID,
 			Status:          &st,
-			ResultSummary:   &summary,
+			ResultSummary:   &bannerSummary,
 			PendingQuestion: &emptyQuestion,
 			AIComment:       &comment,
 			AttachmentIDs:   uploadedIDs,
