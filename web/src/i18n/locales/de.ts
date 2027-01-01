@@ -155,6 +155,7 @@ export const de: TranslationDictionary = {
 
   bannerInReviewTitle: 'Bereit für Review',
   bannerInReviewNoSummary: 'Branch wurde gepusht und wartet auf deine Freigabe.',
+  bannerInReviewGoToComment: 'Zum Kommentar',
   approveAndDone: 'Freigeben & Abschließen',
   requestRevision: 'Überarbeitung anfordern',
 

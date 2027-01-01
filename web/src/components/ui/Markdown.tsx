@@ -1,6 +1,71 @@
 import { Fragment, type ReactNode } from 'react';
 import { CopyButton } from './CopyButton';
 
+/**
+ * Strips common Markdown syntax into clean, compact plain text suitable for
+ * clamped banner previews (e.g. 3-4 line summary cards) without raw `###`,
+ * `**`, or backtick noise or wasted blank lines.
+ */
+export function markdownToPlainText(content: string): string {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let inFence = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      continue;
+    }
+
+    if (trimmed === '') continue;
+
+    if (inFence) {
+      out.push(trimmed);
+      continue;
+    }
+
+    // Skip horizontal rules and markdown table separator rows.
+    if (/^([-*_]\s*){3,}$/.test(trimmed)) continue;
+    if (/^\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(trimmed)) continue;
+
+    let line = trimmed
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^>\s?/, '');
+
+    if (/^[-*+]\s+/.test(line)) {
+      line = `• ${line.replace(/^[-*+]\s+/, '')}`;
+    } else if (/^\|.+\|$/.test(line)) {
+      line = line
+        .slice(1, -1)
+        .split('|')
+        .map((cell) => cell.trim())
+        .filter(Boolean)
+        .join(' · ');
+    }
+
+    // Strip inline Markdown formatting while preserving identifiers like snake_case.
+    line = line
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/__([^_\n]+)__/g, '$1')
+      .replace(/~~([^~\n]+)~~/g, '$1')
+      .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, '$1$2')
+      .replace(/(^|[^\w_])_([^_\n]+)_(?!\w)/g, '$1$2')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (line) {
+      out.push(line);
+    }
+  }
+
+  return out.join('\n');
+}
+
 function renderInline(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   // Matches: `code`, **bold**, *italic*, [label](https://...)

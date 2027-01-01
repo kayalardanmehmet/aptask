@@ -155,6 +155,7 @@ export const es: TranslationDictionary = {
 
   bannerInReviewTitle: 'Listo para revisión',
   bannerInReviewNoSummary: 'Rama publicada y esperando tu aprobación.',
+  bannerInReviewGoToComment: 'Ir al comentario',
   approveAndDone: 'Aprobar y Completar',
   requestRevision: 'Pedir revisión',
 
