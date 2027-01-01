@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import * as api from '../lib/api';
+import { getExternalLinkProps } from '../lib/externalLink';
 import { formatDateTime, formatRelativeTime, formatTimeShort, useI18n } from '../i18n';
 import { useAppStore } from '../store/AppStore';
 import type { ModelTier, Project, TaskAttachment, TaskPriority, TaskStatus } from '../types/api';
@@ -683,9 +684,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                       <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         {task.pr_url && (
                           <a
-                            href={task.pr_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                            {...getExternalLinkProps(task.pr_url)}
                             className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
                             style={{
                               backgroundColor: 'var(--bg-surface)',
@@ -934,9 +933,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                           <CopyButton value={task.branch_name} compact />
                           {task.pr_url && (
                             <a
-                              href={task.pr_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
+                              {...getExternalLinkProps(task.pr_url)}
                               className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium"
                               style={{
                                 backgroundColor: 'var(--bg-surface)',

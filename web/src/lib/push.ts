@@ -9,9 +9,11 @@ export type PushSupportState =
   | 'unsubscribed'
   | 'subscribed';
 
-function isIOSDevice(): boolean {
+export function isIOSDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
-  return /iPad|iPhone|iPod/i.test(navigator.userAgent);
+  if (/iPad|iPhone|iPod/i.test(navigator.userAgent)) return true;
+  // iPadOS 13+ reports Macintosh in the UA while exposing touch points.
+  return navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
 }
 
 export const PUSH_STATE_CHANGED_EVENT = 'aptask:push-state-changed';
