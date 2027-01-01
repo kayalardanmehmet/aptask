@@ -155,6 +155,7 @@ export const tr: TranslationDictionary = {
 
   bannerInReviewTitle: 'İncelemeye hazır',
   bannerInReviewNoSummary: 'Branch gönderildi ve onayınızı bekliyor.',
+  bannerInReviewGoToComment: 'Yoruma git',
   approveAndDone: 'Onayla ve Tamamla',
   requestRevision: 'Revizyon iste',
 

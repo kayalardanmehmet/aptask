@@ -78,7 +78,8 @@ func (c *captureRunner) Run(_ context.Context, req runner.RunRequest) (runner.Ru
 		ExitCode:  0,
 		Outcome: runner.ParsedOutcome{
 			Status:        runner.OutcomeCompleted,
-			Summary:       "Inspected attachment and fixed layout.",
+			ShortSummary:  "Fixed layout issue reported in the attached screenshot.",
+			Summary:       "### Layout Fix\n- Inspected attachment and fixed layout.\n- Verified output screenshots.",
 			CommitMessage: "fix: resolve layout issue from screenshot",
 			Attachments:   []string{"goldens/wallet-after.png", "../outside-escape.png"},
 			Structured:    true,
@@ -267,16 +268,26 @@ func TestPhase5DaemonAttachmentSyncEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected committed files:\n%s", string(out))
 	}
 
+	// Verify short_summary drives task.result_summary (banner/push) while full markdown summary stays in the AI comment.
+	if detail.Task.ResultSummary != "Fixed layout issue reported in the attached screenshot." {
+		t.Fatalf("expected task result_summary to use short_summary, got %q", detail.Task.ResultSummary)
+	}
+
 	// Verify the worker uploaded both AI output PNGs (declared golden + auto-discovered .aptask/outputs/)
 	// and linked them to the AI comment, while ignoring the path-traversal entry and not re-uploading input.
 	var aiCommentID string
+	var aiCommentBody string
 	for _, c := range detail.Comments {
 		if c.AuthorType == protocol.CommentAuthorAI {
 			aiCommentID = c.ID
+			aiCommentBody = c.Body
 		}
 	}
 	if aiCommentID == "" {
 		t.Fatalf("expected AI comment on completed task")
+	}
+	if !strings.Contains(aiCommentBody, "### Layout Fix") || !strings.Contains(aiCommentBody, "Inspected attachment and fixed layout.") {
+		t.Fatalf("expected full markdown summary in AI comment, got:\n%s", aiCommentBody)
 	}
 	linkedByName := make(map[string]protocol.TaskAttachment)
 	for _, a := range detail.Attachments {

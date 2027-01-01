@@ -153,6 +153,7 @@ export const en = {
 
   bannerInReviewTitle: 'Ready for review',
   bannerInReviewNoSummary: 'Branch pushed and waiting for your approval.',
+  bannerInReviewGoToComment: 'Go to comment',
   approveAndDone: 'Approve & Mark Done',
   requestRevision: 'Request revision',
 

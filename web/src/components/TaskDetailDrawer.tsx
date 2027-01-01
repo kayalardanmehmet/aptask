@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import * as api from '../lib/api';
+import { getExternalLinkProps } from '../lib/externalLink';
 import { formatDateTime, formatRelativeTime, formatTimeShort, useI18n } from '../i18n';
 import { useAppStore } from '../store/AppStore';
 import type { ModelTier, Project, TaskAttachment, TaskPriority, TaskStatus } from '../types/api';
@@ -31,7 +32,7 @@ import {
 import { ComponentTag, ModelTierBadge, RunnerBadge, StatusBadge } from './ui/Badges';
 import { ConfirmInline } from './ui/ConfirmInline';
 import { CopyButton } from './ui/CopyButton';
-import { Markdown } from './ui/Markdown';
+import { Markdown, markdownToPlainText } from './ui/Markdown';
 
 interface TaskDetailDrawerProps {
   project: Project | null;
@@ -85,7 +86,10 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
   const [commentFiles, setCommentFiles] = useState<File[]>([]);
   const [postingComment, setPostingComment] = useState(false);
   const [uploadingTaskFiles, setUploadingTaskFiles] = useState(false);
+  const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
   const commentBoxRef = useRef<HTMLTextAreaElement | null>(null);
+  const commentRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const highlightTimerRef = useRef<number | null>(null);
 
   const [logFilter, setLogFilter] = useState<LogStreamFilter>('all');
   const [stickToBottom, setStickToBottom] = useState(true);
@@ -114,16 +118,37 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
     return m;
   }, [attachments]);
 
+  const latestReviewComment = useMemo(() => {
+    for (let i = comments.length - 1; i >= 0; i -= 1) {
+      if (comments[i].author_type === 'ai') return comments[i];
+    }
+    return comments.length > 0 ? comments[comments.length - 1] : null;
+  }, [comments]);
+
+  const reviewSummaryPreview = useMemo(() => {
+    if (!task?.result_summary) return '';
+    return markdownToPlainText(task.result_summary);
+  }, [task?.result_summary]);
+
   // Reset local editor states when switching tasks.
   useEffect(() => {
     setEditingTitle(false);
     setEditingDesc(false);
     setCommentBody('');
     setCommentFiles([]);
+    setHighlightedCommentId(null);
     setLogFilter('all');
     setStickToBottom(true);
     setActiveTab('overview');
   }, [openTaskId]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -287,6 +312,24 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
     window.setTimeout(() => {
       commentBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       commentBoxRef.current?.focus();
+    }, 50);
+  };
+
+  const scrollToLatestReviewComment = () => {
+    if (!latestReviewComment) return;
+    const targetId = latestReviewComment.id;
+    setActiveTab('overview');
+    window.setTimeout(() => {
+      const el = commentRefs.current.get(targetId);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setHighlightedCommentId(targetId);
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedCommentId((curr) => (curr === targetId ? null : curr));
+      }, 1800);
     }, 50);
   };
 
@@ -612,65 +655,74 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                         borderColor: 'var(--status-review-border)',
                       }}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center justify-between gap-2">
                         <div
-                          className="flex items-center gap-2 text-sm font-semibold"
+                          className="flex items-center gap-2 text-sm font-semibold min-w-0"
                           style={{ color: 'var(--status-review-text)' }}
                         >
                           <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          <span>{t('bannerInReviewTitle')}</span>
+                          <span className="truncate">{t('bannerInReviewTitle')}</span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {task.pr_url && (
-                            <a
-                              href={task.pr_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium"
-                              style={{
-                                backgroundColor: 'var(--bg-surface)',
-                                borderColor: 'var(--status-review-border)',
-                                color: 'var(--status-review-text)',
-                              }}
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                              <span>{t('openPR')}</span>
-                            </a>
-                          )}
+                        {latestReviewComment && (
                           <button
                             type="button"
-                            onClick={focusReplyBox}
-                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium"
+                            onClick={scrollToLatestReviewComment}
+                            className="inline-flex items-center gap-1 shrink-0 text-xs font-medium underline underline-offset-2 transition-opacity hover:opacity-80"
+                            style={{ color: 'var(--status-review-text)' }}
+                          >
+                            <span>{t('bannerInReviewGoToComment')}</span>
+                            <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                          </button>
+                        )}
+                      </div>
+                      <p
+                        className="text-sm leading-relaxed whitespace-pre-line break-words [overflow-wrap:anywhere] line-clamp-4"
+                        style={{ color: 'var(--status-review-sub)' }}
+                      >
+                        {reviewSummaryPreview || t('bannerInReviewNoSummary')}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        {task.pr_url && (
+                          <a
+                            {...getExternalLinkProps(task.pr_url)}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
                             style={{
                               backgroundColor: 'var(--bg-surface)',
                               borderColor: 'var(--status-review-border)',
                               color: 'var(--status-review-text)',
                             }}
                           >
-                            <MessageSquare className="w-3.5 h-3.5" />
-                            <span>{t('requestRevision')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingMeta}
-                            onClick={() => patchTask({ status: 'done' })}
-                            className="inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium"
-                            style={{
-                              backgroundColor: 'var(--status-review-dot)',
-                              color: '#ffffff',
-                            }}
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>{t('approveAndDone')}</span>
-                          </button>
-                        </div>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>{t('openPR')}</span>
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={focusReplyBox}
+                          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--status-review-border)',
+                            color: 'var(--status-review-text)',
+                          }}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>{t('requestRevision')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingMeta}
+                          onClick={() => patchTask({ status: 'done' })}
+                          className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
+                          style={{
+                            backgroundColor: 'var(--status-review-dot)',
+                            color: '#ffffff',
+                          }}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{t('approveAndDone')}</span>
+                        </button>
                       </div>
-                      <p
-                        className="text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-                        style={{ color: 'var(--status-review-sub)' }}
-                      >
-                        {task.result_summary || t('bannerInReviewNoSummary')}
-                      </p>
                     </div>
                   )}
 
@@ -881,9 +933,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                           <CopyButton value={task.branch_name} compact />
                           {task.pr_url && (
                             <a
-                              href={task.pr_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
+                              {...getExternalLinkProps(task.pr_url)}
                               className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium"
                               style={{
                                 backgroundColor: 'var(--bg-surface)',
@@ -1041,6 +1091,7 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                         {comments.map((comment) => {
                           const isAI = comment.author_type === 'ai';
                           const isSystem = comment.author_type === 'system';
+                          const isHighlighted = highlightedCommentId === comment.id;
                           const authorLabel = isAI
                             ? t('authorAI')
                             : isSystem
@@ -1050,10 +1101,22 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                           return (
                             <div
                               key={comment.id}
-                              className="rounded-xl border px-3.5 py-3"
+                              ref={(node) => {
+                                if (node) commentRefs.current.set(comment.id, node);
+                                else commentRefs.current.delete(comment.id);
+                              }}
+                              className="rounded-xl border px-3.5 py-3 scroll-mt-4 transition-[outline-color,border-color] duration-300"
                               style={{
                                 backgroundColor: isAI ? 'var(--accent-soft)' : 'var(--bg-subtle)',
-                                borderColor: isAI ? 'var(--accent-soft-border)' : 'var(--border-subtle)',
+                                borderColor: isHighlighted
+                                  ? 'var(--status-review-dot)'
+                                  : isAI
+                                    ? 'var(--accent-soft-border)'
+                                    : 'var(--border-subtle)',
+                                outline: isHighlighted
+                                  ? '2px solid var(--status-review-dot)'
+                                  : '2px solid transparent',
+                                outlineOffset: '2px',
                               }}
                             >
                               <div className="flex items-center justify-between gap-2 mb-1.5">
