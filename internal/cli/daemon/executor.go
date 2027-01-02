@@ -115,8 +115,9 @@ func (e *RunnerExecutor) Execute(ctx context.Context, ec ExecutionContext) error
 		WorktreePath:    ec.WorktreePath,
 		BaseBranch:      baseBranch,
 		BranchName:      ec.BranchName,
-		IsResume:        isResume,
-		IsRecovery:      ec.PreviousRunInterrupted,
+		IsResume:             isResume,
+		IsRecovery:           ec.PreviousRunInterrupted,
+		PreviousRunStartedAt: ec.PreviousRunStartedAt,
 	})
 
 	effectiveTier := ec.EffectiveModelTier

@@ -6,21 +6,23 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"aptask/internal/protocol"
 )
 
 // PromptInput carries all task context needed to build an initial or resumed prompt.
 type PromptInput struct {
-	Task            protocol.Task
-	Component       protocol.Component
-	Comments        []protocol.TaskComment
-	AttachmentPaths []string
-	WorktreePath    string
-	BaseBranch      string
-	BranchName      string
-	IsResume        bool
-	IsRecovery      bool
+	Task                 protocol.Task
+	Component            protocol.Component
+	Comments             []protocol.TaskComment
+	AttachmentPaths      []string
+	WorktreePath         string
+	BaseBranch           string
+	BranchName           string
+	IsResume             bool
+	IsRecovery           bool
+	PreviousRunStartedAt *time.Time
 }
 
 const resultContractInstructions = `When you finish your turn, you MUST conclude your final message with a single fenced JSON block using the exact fence tag ` + "`aptask-result`" + `:
@@ -124,30 +126,16 @@ func buildRecoveryResumePrompt(in PromptInput) string {
 	sb.WriteString("2. Continue seamlessly from where you left off without redoing already-completed work.\n")
 	sb.WriteString("3. Verify your changes with relevant build/test commands.\n\n")
 
-	// Include any user comments posted after the last AI comment (if a teammate commented while offline).
-	lastAIIdx := -1
-	for i := len(in.Comments) - 1; i >= 0; i-- {
-		if in.Comments[i].AuthorType == protocol.CommentAuthorAI {
-			lastAIIdx = i
-			break
-		}
-	}
-	if lastAIIdx >= 0 {
-		var followUps []protocol.TaskComment
-		for i := lastAIIdx + 1; i < len(in.Comments); i++ {
-			if in.Comments[i].AuthorType == protocol.CommentAuthorUser {
-				followUps = append(followUps, in.Comments[i])
+	// Include any user comments posted since the previous run started (or after the last AI comment).
+	followUps := collectFollowUpUserComments(in.Comments, in.PreviousRunStartedAt)
+	if len(followUps) > 0 {
+		sb.WriteString("Additional reviewer comments posted while the worker was running or offline:\n\n")
+		for _, c := range followUps {
+			author := "Reviewer"
+			if c.AuthorName != "" {
+				author = c.AuthorName
 			}
-		}
-		if len(followUps) > 0 {
-			sb.WriteString("Additional reviewer comments posted while the worker was offline:\n\n")
-			for _, c := range followUps {
-				author := "Reviewer"
-				if c.AuthorName != "" {
-					author = c.AuthorName
-				}
-				sb.WriteString(fmt.Sprintf("**%s:**\n%s\n\n", author, strings.TrimSpace(c.Body)))
-			}
+			sb.WriteString(fmt.Sprintf("**%s:**\n%s\n\n", author, strings.TrimSpace(c.Body)))
 		}
 	}
 
@@ -170,23 +158,15 @@ func buildResumePrompt(in PromptInput) string {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("# aptask Follow-Up for Task #%d: %s\n\n", in.Task.SeqNum, strings.TrimSpace(in.Task.Title)))
 
-	// Collect user comments posted since the last AI comment (or all user comments if none).
-	lastAIIdx := -1
-	for i := len(in.Comments) - 1; i >= 0; i-- {
-		if in.Comments[i].AuthorType == protocol.CommentAuthorAI {
-			lastAIIdx = i
-			break
+	followUps := collectFollowUpUserComments(in.Comments, in.PreviousRunStartedAt)
+	if len(followUps) == 0 {
+		// Fallback to the most recent user comment (never an AI comment) if timestamps weren't provided.
+		for i := len(in.Comments) - 1; i >= 0; i-- {
+			if in.Comments[i].AuthorType == protocol.CommentAuthorUser {
+				followUps = append(followUps, in.Comments[i])
+				break
+			}
 		}
-	}
-
-	var followUps []protocol.TaskComment
-	for i := lastAIIdx + 1; i < len(in.Comments); i++ {
-		if in.Comments[i].AuthorType == protocol.CommentAuthorUser {
-			followUps = append(followUps, in.Comments[i])
-		}
-	}
-	if len(followUps) == 0 && len(in.Comments) > 0 {
-		followUps = append(followUps, in.Comments[len(in.Comments)-1])
 	}
 
 	if len(followUps) > 0 {
@@ -215,6 +195,42 @@ func buildResumePrompt(in PromptInput) string {
 	sb.WriteString(in.BranchName)
 	sb.WriteString("`, verify your changes, and conclude with the `aptask-result` JSON block.\n")
 	return sb.String()
+}
+
+// collectFollowUpUserComments returns user comments that arrived since the previous run started
+// (covering both post-review replies and queued follow-ups posted while the previous run was still active).
+// When previousRunStartedAt is nil, falls back to user comments posted after the latest AI comment.
+func collectFollowUpUserComments(comments []protocol.TaskComment, previousRunStartedAt *time.Time) []protocol.TaskComment {
+	if len(comments) == 0 {
+		return nil
+	}
+	if previousRunStartedAt != nil && !previousRunStartedAt.IsZero() {
+		cutoff := previousRunStartedAt.UTC()
+		var out []protocol.TaskComment
+		for _, c := range comments {
+			if c.AuthorType == protocol.CommentAuthorUser && c.CreatedAt.UTC().After(cutoff) {
+				out = append(out, c)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+
+	lastAIIdx := -1
+	for i := len(comments) - 1; i >= 0; i-- {
+		if comments[i].AuthorType == protocol.CommentAuthorAI {
+			lastAIIdx = i
+			break
+		}
+	}
+	var out []protocol.TaskComment
+	for i := lastAIIdx + 1; i < len(comments); i++ {
+		if comments[i].AuthorType == protocol.CommentAuthorUser {
+			out = append(out, comments[i])
+		}
+	}
+	return out
 }
 
 func normalizeAttachmentPromptPath(worktreePath, p string) string {

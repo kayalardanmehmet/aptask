@@ -356,6 +356,12 @@ export const en = {
   dependencyBannerParentUpdatedBody: '#{seq} ({title}) changed after this task branched from it. You may want to rebase or re-run once #{seq} settles.',
   dependencyViewParent: 'Open #{seq}',
   dependencyBaseBranchLabel: 'Base',
+
+  // Queued Follow-Up Comments (while in_progress)
+  commentPlaceholderQueued: 'Agent is currently running — add an extra instruction or file and it will run automatically once this turn finishes...',
+  queueFollowUpButton: 'Queue for next turn',
+  queuedNextTurnBadge: 'Queued for next turn',
+  commentQueuedFollowUpToast: 'Follow-up queued for #{seq} — agent will continue automatically once this run finishes.',
 };
 
 export type TranslationDictionary = typeof en;

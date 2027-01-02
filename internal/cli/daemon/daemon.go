@@ -45,6 +45,7 @@ type ExecutionContext struct {
 	Model                  string
 	Effort                 string
 	PreviousRunInterrupted bool
+	PreviousRunStartedAt   *time.Time
 	WorktreePath           string
 	BaseBranch             string
 	BranchName             string
@@ -694,6 +695,7 @@ func (d *Daemon) executeClaimedTask(taskCtx context.Context, claimed protocol.Cl
 		Model:                  claimed.Model,
 		Effort:                 claimed.Effort,
 		PreviousRunInterrupted: claimed.PreviousRunInterrupted,
+		PreviousRunStartedAt:   claimed.PreviousRunStartedAt,
 		WorktreePath:           wtRes.WorktreePath,
 		BaseBranch:             baseBranch,
 		BranchName:             wtRes.BranchName,

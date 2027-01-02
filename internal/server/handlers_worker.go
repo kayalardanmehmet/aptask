@@ -76,11 +76,16 @@ func (s *Server) handleWorkerUpdateTask(w http.ResponseWriter, r *http.Request) 
 		})
 	}
 	if task.Status != prevStatus {
-		if task.Status == protocol.TaskStatusInReview || task.Status == protocol.TaskStatusDone {
-			s.notifyUnblockedDependents(r.Context(), task.ID)
-		}
-		if s.push != nil {
-			s.push.NotifyTaskStatus(task)
+		if task.Status == protocol.TaskStatusReady && prevStatus == protocol.TaskStatusInProgress {
+			// Auto-requeued due to a queued follow-up comment posted during the run.
+			s.notifyIfTaskEligible(r.Context(), task)
+		} else {
+			if task.Status == protocol.TaskStatusInReview || task.Status == protocol.TaskStatusDone {
+				s.notifyUnblockedDependents(r.Context(), task.ID)
+			}
+			if s.push != nil {
+				s.push.NotifyTaskStatus(task)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"task": task})

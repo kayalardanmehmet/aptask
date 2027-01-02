@@ -358,4 +358,10 @@ export const de: TranslationDictionary = {
   dependencyBannerParentUpdatedBody: '#{seq} ({title}) wurde geändert, nachdem diese Aufgabe abgezweigt hat. Eventuell ist ein Rebase nötig.',
   dependencyViewParent: '#{seq} öffnen',
   dependencyBaseBranchLabel: 'Basis',
+
+  // Queued Follow-Up Comments (while in_progress)
+  commentPlaceholderQueued: 'Agent läuft gerade — zusätzliche Hinweise oder Dateien werden automatisch nach Abschluss dieses Durchlaufs bearbeitet...',
+  queueFollowUpButton: 'Für nächsten Durchlauf einreihen',
+  queuedNextTurnBadge: 'Für nächsten Durchlauf eingereiht',
+  commentQueuedFollowUpToast: 'Hinweis für #{seq} eingereiht — der Agent macht nach diesem Durchlauf automatisch weiter.',
 };

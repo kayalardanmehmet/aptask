@@ -222,6 +222,9 @@ export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailD
   const canResumeViaComment =
     task !== null &&
     (task.status === 'needs_input' || task.status === 'in_review' || task.status === 'failed');
+  const isInProgress = task !== null && task.status === 'in_progress';
+  const activeRunStartMs =
+    isInProgress && runs[0]?.started_at ? Date.parse(runs[0].started_at) : null;
 
   const patchTask = async (patch: Parameters<typeof api.updateTask>[1]) => {
     if (!task) return;
@@ -325,7 +328,9 @@ export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailD
       await refreshOpenTask();
       pushToast(
         triggersResume
-          ? t('commentResumedToast', { seq: task.seq_num })
+          ? isInProgress
+            ? t('commentQueuedFollowUpToast', { seq: task.seq_num })
+            : t('commentResumedToast', { seq: task.seq_num })
           : t('commentPostedToast'),
         'success'
       );
@@ -1367,17 +1372,35 @@ export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailD
                                   <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
                                     {authorLabel}
                                   </span>
-                                  {comment.triggers_resume && (
-                                    <span
-                                      className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                                      style={{
-                                        backgroundColor: 'var(--status-ready-bg)',
-                                        color: 'var(--status-ready-text)',
-                                      }}
-                                    >
-                                      {t('resumedBadge')}
-                                    </span>
-                                  )}
+                                  {comment.triggers_resume && (() => {
+                                    const queuedForNext =
+                                      isInProgress &&
+                                      comment.author_type === 'user' &&
+                                      activeRunStartMs !== null &&
+                                      !Number.isNaN(activeRunStartMs) &&
+                                      Date.parse(comment.created_at) >= activeRunStartMs;
+                                    return (
+                                      <span
+                                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                                        style={
+                                          queuedForNext
+                                            ? {
+                                                backgroundColor: 'var(--status-input-bg)',
+                                                color: 'var(--status-input-text)',
+                                              }
+                                            : {
+                                                backgroundColor: 'var(--status-ready-bg)',
+                                                color: 'var(--status-ready-text)',
+                                              }
+                                        }
+                                      >
+                                        {queuedForNext && <Clock className="w-2.5 h-2.5 shrink-0" />}
+                                        <span>
+                                          {queuedForNext ? t('queuedNextTurnBadge') : t('resumedBadge')}
+                                        </span>
+                                      </span>
+                                    );
+                                  })()}
                                 </div>
                                 <span
                                   className="text-[11px] tabular-nums"
@@ -1420,7 +1443,9 @@ export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailD
                         placeholder={
                           canResumeViaComment
                             ? t('commentPlaceholderResume')
-                            : t('commentPlaceholderDefault')
+                            : isInProgress
+                              ? t('commentPlaceholderQueued')
+                              : t('commentPlaceholderDefault')
                         }
                         onKeyDown={(e) => {
                           if (
@@ -1430,7 +1455,7 @@ export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailD
                             !postingComment
                           ) {
                             e.preventDefault();
-                            handlePostComment(canResumeViaComment);
+                            handlePostComment(canResumeViaComment || isInProgress);
                           }
                         }}
                         className="w-full rounded-lg border px-3 py-2 text-sm leading-relaxed resize-y"
@@ -1485,6 +1510,22 @@ export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailD
                               </span>
                             </button>
                           </>
+                        ) : isInProgress ? (
+                          <button
+                            type="button"
+                            disabled={postingComment || (!commentBody.trim() && commentFiles.length === 0)}
+                            onClick={() => handlePostComment(true)}
+                            className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                            style={{
+                              backgroundColor: 'var(--accent)',
+                              color: 'var(--accent-fg)',
+                            }}
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>
+                              {postingComment ? t('postingComment') : t('queueFollowUpButton')}
+                            </span>
+                          </button>
                         ) : (
                           <button
                             type="button"

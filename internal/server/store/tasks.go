@@ -813,13 +813,15 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 	effectiveTier, spec := wsSettings.Resolve(protocol.RunnerType(boundRunner), t.ModelTier)
 
 	var prevRunStatus string
+	var prevRunStartedAt sql.NullTime
 	_ = tx.QueryRowContext(ctx, `
-		SELECT status FROM task_runs
+		SELECT status, started_at FROM task_runs
 		WHERE task_id = ?
 		ORDER BY started_at DESC, rowid DESC
 		LIMIT 1
-	`, t.ID).Scan(&prevRunStatus)
+	`, t.ID).Scan(&prevRunStatus, &prevRunStartedAt)
 	prevInterrupted := prevRunStatus == "interrupted"
+	prevRunStarted := parseNullTime(prevRunStartedAt)
 
 	run := protocol.TaskRun{
 		ID:          NewID("run"),
@@ -871,6 +873,7 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 		Effort:                 spec.Effort,
 		BaseBranch:             t.BaseBranch,
 		PreviousRunInterrupted: prevInterrupted,
+		PreviousRunStartedAt:   prevRunStarted,
 	}, nil
 }
 
@@ -991,6 +994,36 @@ func (s *Store) UpdateTaskByWorker(ctx context.Context, workerID, taskID string,
 			t.CompletedAt = &now
 		}
 	}
+
+	// If a user queued a follow-up comment (triggers_resume=1) while this run was in_progress,
+	// automatically re-queue the task to 'ready' instead of stopping in in_review / needs_input.
+	if req.RunID != "" && (t.Status == protocol.TaskStatusInReview || t.Status == protocol.TaskStatusNeedsInput) {
+		var runStartedAt sql.NullTime
+		if scanErr := tx.QueryRowContext(ctx, `
+			SELECT started_at FROM task_runs WHERE id = ? AND task_id = ?
+		`, req.RunID, t.ID).Scan(&runStartedAt); scanErr == nil && runStartedAt.Valid {
+			runStart := runStartedAt.Time.UTC()
+			if cRows, qErr := tx.QueryContext(ctx, `
+				SELECT created_at FROM task_comments
+				WHERE task_id = ? AND author_type = 'user' AND triggers_resume = 1
+			`, t.ID); qErr == nil {
+				hasQueuedFollowUp := false
+				for cRows.Next() {
+					var cAt time.Time
+					if cRows.Scan(&cAt) == nil && cAt.UTC().After(runStart) {
+						hasQueuedFollowUp = true
+						break
+					}
+				}
+				_ = cRows.Close()
+				if hasQueuedFollowUp {
+					t.Status = protocol.TaskStatusReady
+					t.PendingQuestion = ""
+				}
+			}
+		}
+	}
+
 	t.UpdatedAt = now
 
 	_, err = tx.ExecContext(ctx, `

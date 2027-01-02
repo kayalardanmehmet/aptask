@@ -358,4 +358,10 @@ export const es: TranslationDictionary = {
   dependencyBannerParentUpdatedBody: '#{seq} ({title}) cambió después de crear esta rama. Puede que necesites hacer rebase o volver a ejecutarla.',
   dependencyViewParent: 'Abrir #{seq}',
   dependencyBaseBranchLabel: 'Base',
+
+  // Queued Follow-Up Comments (while in_progress)
+  commentPlaceholderQueued: 'El agente está trabajando — añade una instrucción o archivo adicional y se procesará automáticamente al terminar este turno...',
+  queueFollowUpButton: 'Encolar para el siguiente turno',
+  queuedNextTurnBadge: 'Encolado para el siguiente turno',
+  commentQueuedFollowUpToast: 'Seguimiento encolado para #{seq} — el agente continuará automáticamente al terminar este turno.',
 };

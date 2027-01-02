@@ -518,3 +518,54 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
 		t.Fatalf("expected --model opus and --effort high in claude args:\n%s", claudeArgStr)
 	}
 }
+
+func TestBuildResumePromptIncludesMidRunQueuedComments(t *testing.T) {
+	t0 := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	run1Start := t0.Add(1 * time.Minute)
+	midRunUserTime := t0.Add(2 * time.Minute)
+	run1EndAITime := t0.Add(3 * time.Minute)
+
+	prompt := runner.BuildTaskPrompt(runner.PromptInput{
+		Task: protocol.Task{
+			ID:     "tsk_fu",
+			SeqNum: 7,
+			Title:  "Build API",
+		},
+		BranchName:           "aptask/task-7-build-api",
+		IsResume:             true,
+		PreviousRunStartedAt: &run1Start,
+		Comments: []protocol.TaskComment{
+			{
+				ID:         "cmt_old",
+				AuthorType: protocol.CommentAuthorUser,
+				AuthorName: "Mehmet",
+				Body:       "Old initial note before Run 1",
+				CreatedAt:  t0,
+			},
+			{
+				ID:             "cmt_mid",
+				AuthorType:     protocol.CommentAuthorUser,
+				AuthorName:     "Mehmet",
+				Body:           "Please also add rate limiting!",
+				TriggersResume: true,
+				CreatedAt:      midRunUserTime,
+			},
+			{
+				ID:         "cmt_ai1",
+				AuthorType: protocol.CommentAuthorAI,
+				Body:       "Implemented base API endpoint.",
+				CreatedAt:  run1EndAITime,
+			},
+		},
+	})
+
+	if !strings.Contains(prompt, "Please also add rate limiting!") {
+		t.Fatalf("expected mid-run queued user comment in resume prompt, got:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "Old initial note before Run 1") {
+		t.Fatalf("did not expect pre-Run-1 comment repeated in resume prompt, got:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "Implemented base API endpoint.") {
+		t.Fatalf("did not expect AI closing comment treated as reviewer feedback, got:\n%s", prompt)
+	}
+}

@@ -126,6 +126,7 @@ type ClaimTaskResponse struct {
 	Effort                 string           `json:"effort,omitempty"`
 	BaseBranch             string           `json:"base_branch,omitempty"`
 	PreviousRunInterrupted bool             `json:"previous_run_interrupted,omitempty"`
+	PreviousRunStartedAt   *time.Time       `json:"previous_run_started_at,omitempty"`
 }
 
 type WorkerTaskUpdateRequest struct {

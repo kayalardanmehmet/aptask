@@ -358,4 +358,10 @@ export const tr: TranslationDictionary = {
   dependencyBannerParentUpdatedBody: 'Bu görev branch açtıktan sonra #{seq} ({title}) güncellendi. #{seq} netleştiğinde rebase veya yeniden çalıştırma gerekebilir.',
   dependencyViewParent: '#{seq} görevini aç',
   dependencyBaseBranchLabel: 'Taban',
+
+  // Queued Follow-Up Comments (while in_progress)
+  commentPlaceholderQueued: 'Ajan şu an çalışıyor — buraya yazacağın ek talimat veya dosyalar mevcut tur bitince otomatik işlenir...',
+  queueFollowUpButton: 'Sonraki tura ekle',
+  queuedNextTurnBadge: 'Sonraki tur için sırada',
+  commentQueuedFollowUpToast: '#{seq} için ek talimat sıraya alındı — mevcut tur bitince ajan otomatik devam edecek.',
 };
