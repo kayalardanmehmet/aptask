@@ -30,6 +30,8 @@ type CreateTaskInput struct {
 	Status           protocol.TaskStatus
 	Priority         protocol.TaskPriority
 	ModelTier        protocol.ModelTier
+	DependsOnTaskID  *string
+	DependencyMode   protocol.DependencyMode
 	CreatedBy        string
 	AssignedWorkerID *string
 }
@@ -48,8 +50,68 @@ type UpdateTaskInput struct {
 	Status           *protocol.TaskStatus
 	Priority         *protocol.TaskPriority
 	ModelTier        *protocol.ModelTier
+	DependsOnTaskID  *string
+	ClearDependency  bool
+	DependencyMode   *protocol.DependencyMode
 	AssignedWorkerID *string
 	ClearAssignee    bool
+}
+
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func validateTaskDependency(ctx context.Context, q rowQuerier, taskID, projectID, componentID, parentID string) error {
+	parentID = strings.TrimSpace(parentID)
+	if parentID == "" {
+		return nil
+	}
+	if taskID != "" && parentID == taskID {
+		return fmt.Errorf("%w: a task cannot depend on itself", ErrInvalidDependency)
+	}
+
+	var pProjectID, pComponentID string
+	var nextParent sql.NullString
+	err := q.QueryRowContext(ctx, `
+		SELECT project_id, component_id, depends_on_task_id
+		FROM tasks
+		WHERE id = ?
+	`, parentID).Scan(&pProjectID, &pComponentID, &nextParent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if pProjectID != projectID || pComponentID != componentID {
+		return fmt.Errorf("%w: dependency must belong to the same project and component", ErrInvalidDependency)
+	}
+
+	// Walk ancestor chain to prevent dependency cycles.
+	seen := map[string]struct{}{parentID: {}}
+	if taskID != "" {
+		seen[taskID] = struct{}{}
+	}
+	cur := nextParent
+	for hops := 0; cur.Valid && strings.TrimSpace(cur.String) != ""; hops++ {
+		if hops >= 64 {
+			return fmt.Errorf("%w: dependency chain is too deep", ErrInvalidDependency)
+		}
+		anc := strings.TrimSpace(cur.String)
+		if _, dup := seen[anc]; dup {
+			return fmt.Errorf("%w: dependency cycle detected", ErrInvalidDependency)
+		}
+		seen[anc] = struct{}{}
+		cur = sql.NullString{}
+		err := q.QueryRowContext(ctx, `SELECT depends_on_task_id FROM tasks WHERE id = ?`, anc).Scan(&cur)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (protocol.Task, error) {
@@ -61,6 +123,20 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (protocol.Ta
 	}
 	if in.ModelTier == "" {
 		in.ModelTier = protocol.ModelTierDefault
+	}
+	if in.DependencyMode == "" {
+		in.DependencyMode = protocol.DependencyModeWaitMerge
+	}
+	if !in.DependencyMode.IsValid() {
+		return protocol.Task{}, fmt.Errorf("%w: invalid dependency_mode", ErrInvalidDependency)
+	}
+	if in.DependsOnTaskID != nil {
+		trimmed := strings.TrimSpace(*in.DependsOnTaskID)
+		if trimmed == "" {
+			in.DependsOnTaskID = nil
+		} else {
+			in.DependsOnTaskID = &trimmed
+		}
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -77,6 +153,12 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (protocol.Ta
 	}
 	if err != nil {
 		return protocol.Task{}, err
+	}
+
+	if in.DependsOnTaskID != nil {
+		if err := validateTaskDependency(ctx, tx, "", in.ProjectID, in.ComponentID, *in.DependsOnTaskID); err != nil {
+			return protocol.Task{}, err
+		}
 	}
 
 	// Atomically allocate next seq_num for this project.
@@ -96,6 +178,8 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (protocol.Ta
 		Status:           in.Status,
 		Priority:         in.Priority,
 		ModelTier:        in.ModelTier,
+		DependsOnTaskID:  in.DependsOnTaskID,
+		DependencyMode:   in.DependencyMode,
 		CreatedBy:        in.CreatedBy,
 		AssignedWorkerID: in.AssignedWorkerID,
 		CreatedAt:        now,
@@ -105,11 +189,13 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (protocol.Ta
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO tasks (
 			id, seq_num, project_id, component_id, title, description,
-			status, priority, model_tier, created_by, assigned_worker_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			status, priority, model_tier, depends_on_task_id, dependency_mode, base_branch,
+			created_by, assigned_worker_id, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		task.ID, task.SeqNum, task.ProjectID, task.ComponentID, task.Title, task.Description,
-		string(task.Status), string(task.Priority), string(task.ModelTier), task.CreatedBy, task.AssignedWorkerID, task.CreatedAt, task.UpdatedAt,
+		string(task.Status), string(task.Priority), string(task.ModelTier), task.DependsOnTaskID, string(task.DependencyMode), task.BaseBranch,
+		task.CreatedBy, task.AssignedWorkerID, task.CreatedAt, task.UpdatedAt,
 	)
 	if err != nil {
 		if isForeignKeyErr(err) {
@@ -126,12 +212,13 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (protocol.Ta
 
 func scanTask(row interface{ Scan(...any) error }) (protocol.Task, error) {
 	var t protocol.Task
-	var status, priority, modelTier string
-	var assignedWorker, claimedWorker sql.NullString
+	var status, priority, modelTier, depMode string
+	var dependsOn, assignedWorker, claimedWorker sql.NullString
 	var startedAt, completedAt sql.NullTime
 	err := row.Scan(
 		&t.ID, &t.SeqNum, &t.ProjectID, &t.ComponentID, &t.Title, &t.Description,
-		&status, &priority, &modelTier, &t.CreatedBy, &assignedWorker, &claimedWorker,
+		&status, &priority, &modelTier, &dependsOn, &depMode, &t.BaseBranch,
+		&t.CreatedBy, &assignedWorker, &claimedWorker,
 		&t.BranchName, &t.PRURL, &t.AISessionID, &t.RunnerType, &t.ResultSummary, &t.PendingQuestion,
 		&t.CreatedAt, &t.UpdatedAt, &startedAt, &completedAt,
 	)
@@ -143,6 +230,14 @@ func scanTask(row interface{ Scan(...any) error }) (protocol.Task, error) {
 	t.ModelTier = protocol.ModelTier(modelTier)
 	if !t.ModelTier.IsValid() {
 		t.ModelTier = protocol.ModelTierDefault
+	}
+	if dependsOn.Valid && strings.TrimSpace(dependsOn.String) != "" {
+		v := strings.TrimSpace(dependsOn.String)
+		t.DependsOnTaskID = &v
+	}
+	t.DependencyMode = protocol.DependencyMode(depMode)
+	if !t.DependencyMode.IsValid() {
+		t.DependencyMode = protocol.DependencyModeWaitMerge
 	}
 	if assignedWorker.Valid {
 		v := assignedWorker.String
@@ -161,7 +256,8 @@ func scanTask(row interface{ Scan(...any) error }) (protocol.Task, error) {
 
 const taskSelectColumns = `
 	id, seq_num, project_id, component_id, title, description,
-	status, priority, model_tier, created_by, assigned_worker_id, claimed_by_worker_id,
+	status, priority, model_tier, depends_on_task_id, dependency_mode, base_branch,
+	created_by, assigned_worker_id, claimed_by_worker_id,
 	branch_name, pr_url, ai_session_id, runner_type, result_summary, pending_question,
 	created_at, updated_at, started_at, completed_at
 `
@@ -268,6 +364,30 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 	if in.ModelTier != nil {
 		t.ModelTier = *in.ModelTier
 	}
+	if in.ClearDependency {
+		t.DependsOnTaskID = nil
+	} else if in.DependsOnTaskID != nil {
+		trimmed := strings.TrimSpace(*in.DependsOnTaskID)
+		if trimmed == "" {
+			t.DependsOnTaskID = nil
+		} else {
+			t.DependsOnTaskID = &trimmed
+		}
+	}
+	if in.DependencyMode != nil {
+		if !in.DependencyMode.IsValid() {
+			return protocol.Task{}, fmt.Errorf("%w: invalid dependency_mode", ErrInvalidDependency)
+		}
+		t.DependencyMode = *in.DependencyMode
+	}
+	if t.DependencyMode == "" {
+		t.DependencyMode = protocol.DependencyModeWaitMerge
+	}
+	if t.DependsOnTaskID != nil {
+		if err := validateTaskDependency(ctx, s.db, t.ID, t.ProjectID, t.ComponentID, *t.DependsOnTaskID); err != nil {
+			return protocol.Task{}, err
+		}
+	}
 	if in.ClearAssignee {
 		t.AssignedWorkerID = nil
 	} else if in.AssignedWorkerID != nil {
@@ -289,10 +409,12 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE tasks SET
 			title = ?, description = ?, component_id = ?, status = ?, priority = ?, model_tier = ?,
+			depends_on_task_id = ?, dependency_mode = ?,
 			assigned_worker_id = ?, pending_question = ?, updated_at = ?, completed_at = ?
 		WHERE id = ?
 	`,
 		t.Title, t.Description, t.ComponentID, string(t.Status), string(t.Priority), string(t.ModelTier),
+		t.DependsOnTaskID, string(t.DependencyMode),
 		t.AssignedWorkerID, t.PendingQuestion, t.UpdatedAt, t.CompletedAt, t.ID,
 	)
 	if err != nil {
@@ -540,15 +662,26 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 	query := `
 		SELECT
 			t.id, t.seq_num, t.project_id, t.component_id, t.title, t.description,
-			t.status, t.priority, t.model_tier, t.created_by, t.assigned_worker_id, t.claimed_by_worker_id,
+			t.status, t.priority, t.model_tier, t.depends_on_task_id, t.dependency_mode, t.base_branch,
+			t.created_by, t.assigned_worker_id, t.claimed_by_worker_id,
 			t.branch_name, t.pr_url, t.ai_session_id, t.runner_type, t.result_summary, t.pending_question,
 			t.created_at, t.updated_at, t.started_at, t.completed_at,
 			wb.runner_type,
-			c.id, c.project_id, c.name, c.slug, c.repo_url, c.default_branch, c.created_at
+			c.id, c.project_id, c.name, c.slug, c.repo_url, c.default_branch, c.created_at,
+			COALESCE(p.status, ''), COALESCE(p.branch_name, '')
 		FROM tasks t
 		JOIN worker_bindings wb ON wb.component_id = t.component_id AND wb.worker_id = ?
 		JOIN components c ON c.id = t.component_id
+		LEFT JOIN tasks p ON p.id = t.depends_on_task_id
 		WHERE t.status = 'ready'
+		  AND (
+		      t.depends_on_task_id IS NULL
+		      OR p.status = 'done'
+		      OR (
+		          t.dependency_mode = 'stack_branch'
+		          AND p.status = 'in_review'
+		      )
+		  )
 		  AND (t.assigned_worker_id IS NULL OR t.assigned_worker_id = ?)
 		  AND (
 		      t.assigned_worker_id = ?
@@ -581,19 +714,22 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 	`
 
 	var t protocol.Task
-	var status, priority, modelTier string
-	var assignedWorker, claimedWorker sql.NullString
+	var status, priority, modelTier, depMode string
+	var dependsOn, assignedWorker, claimedWorker sql.NullString
 	var startedAt, completedAt sql.NullTime
 	var boundRunner string
 	var comp protocol.Component
+	var parentStatus, parentBranch string
 
 	err = tx.QueryRowContext(ctx, query, args...).Scan(
 		&t.ID, &t.SeqNum, &t.ProjectID, &t.ComponentID, &t.Title, &t.Description,
-		&status, &priority, &modelTier, &t.CreatedBy, &assignedWorker, &claimedWorker,
+		&status, &priority, &modelTier, &dependsOn, &depMode, &t.BaseBranch,
+		&t.CreatedBy, &assignedWorker, &claimedWorker,
 		&t.BranchName, &t.PRURL, &t.AISessionID, &t.RunnerType, &t.ResultSummary, &t.PendingQuestion,
 		&t.CreatedAt, &t.UpdatedAt, &startedAt, &completedAt,
 		&boundRunner,
 		&comp.ID, &comp.ProjectID, &comp.Name, &comp.Slug, &comp.RepoURL, &comp.DefaultBranch, &comp.CreatedAt,
+		&parentStatus, &parentBranch,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &protocol.ClaimTaskResponse{Claimed: false}, nil
@@ -608,9 +744,31 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 	if !t.ModelTier.IsValid() {
 		t.ModelTier = protocol.ModelTierDefault
 	}
+	if dependsOn.Valid && strings.TrimSpace(dependsOn.String) != "" {
+		v := strings.TrimSpace(dependsOn.String)
+		t.DependsOnTaskID = &v
+	}
+	t.DependencyMode = protocol.DependencyMode(depMode)
+	if !t.DependencyMode.IsValid() {
+		t.DependencyMode = protocol.DependencyModeWaitMerge
+	}
 	if assignedWorker.Valid {
 		v := assignedWorker.String
 		t.AssignedWorkerID = &v
+	}
+	// Resolve and snapshot the effective base branch on first claim so resumes and PR creation stay consistent.
+	if strings.TrimSpace(t.BaseBranch) == "" {
+		if t.DependsOnTaskID != nil &&
+			t.DependencyMode == protocol.DependencyModeStackBranch &&
+			protocol.TaskStatus(parentStatus) == protocol.TaskStatusInReview &&
+			strings.TrimSpace(parentBranch) != "" {
+			t.BaseBranch = strings.TrimSpace(parentBranch)
+		} else {
+			t.BaseBranch = strings.TrimSpace(comp.DefaultBranch)
+			if t.BaseBranch == "" {
+				t.BaseBranch = "main"
+			}
+		}
 	}
 	t.Status = protocol.TaskStatusInProgress
 	wID := workerID
@@ -632,10 +790,11 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 		SET status = 'in_progress',
 		    claimed_by_worker_id = ?,
 		    runner_type = ?,
+		    base_branch = ?,
 		    started_at = COALESCE(started_at, ?),
 		    updated_at = ?
 		WHERE id = ? AND status = 'ready'
-	`, workerID, boundRunner, now, now, t.ID)
+	`, workerID, boundRunner, t.BaseBranch, now, now, t.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -710,8 +869,83 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, componentIDs
 		EffectiveModelTier:     effectiveTier,
 		Model:                  spec.Model,
 		Effort:                 spec.Effort,
+		BaseBranch:             t.BaseBranch,
 		PreviousRunInterrupted: prevInterrupted,
 	}, nil
+}
+
+// IsTaskDependencySatisfied reports whether a task has no dependency or its parent satisfies dependency_mode.
+func (s *Store) IsTaskDependencySatisfied(ctx context.Context, task protocol.Task) (bool, error) {
+	if task.DependsOnTaskID == nil || strings.TrimSpace(*task.DependsOnTaskID) == "" {
+		return true, nil
+	}
+	var parentStatus string
+	err := s.db.QueryRowContext(ctx, `SELECT status FROM tasks WHERE id = ?`, *task.DependsOnTaskID).Scan(&parentStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	st := protocol.TaskStatus(parentStatus)
+	if st == protocol.TaskStatusDone {
+		return true, nil
+	}
+	if task.DependencyMode == protocol.DependencyModeStackBranch && st == protocol.TaskStatusInReview {
+		return true, nil
+	}
+	return false, nil
+}
+
+// ListDependentTasks returns all tasks that directly depend on parentTaskID.
+func (s *Store) ListDependentTasks(ctx context.Context, parentTaskID string) ([]protocol.Task, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+taskSelectColumns+" FROM tasks WHERE depends_on_task_id = ?", parentTaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]protocol.Task, 0)
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ListUnblockedReadyDependents returns ready child tasks of parentTaskID whose dependency is now satisfied.
+func (s *Store) ListUnblockedReadyDependents(ctx context.Context, parentTaskID string) ([]protocol.Task, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			t.id, t.seq_num, t.project_id, t.component_id, t.title, t.description,
+			t.status, t.priority, t.model_tier, t.depends_on_task_id, t.dependency_mode, t.base_branch,
+			t.created_by, t.assigned_worker_id, t.claimed_by_worker_id,
+			t.branch_name, t.pr_url, t.ai_session_id, t.runner_type, t.result_summary, t.pending_question,
+			t.created_at, t.updated_at, t.started_at, t.completed_at
+		FROM tasks t
+		JOIN tasks p ON p.id = t.depends_on_task_id
+		WHERE t.depends_on_task_id = ?
+		  AND t.status = 'ready'
+		  AND (
+		      p.status = 'done'
+		      OR (t.dependency_mode = 'stack_branch' AND p.status = 'in_review')
+		  )
+	`, parentTaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]protocol.Task, 0)
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 // UpdateTaskByWorker lets the claiming worker record branch/session/status/run results
@@ -990,7 +1224,8 @@ func (s *Store) ReconcileOfflineWorkerTasks(ctx context.Context, offlineBefore t
 	rows, err := tx.QueryContext(ctx, `
 		SELECT
 			t.id, t.seq_num, t.project_id, t.component_id, t.title, t.description,
-			t.status, t.priority, t.model_tier, t.created_by, t.assigned_worker_id, t.claimed_by_worker_id,
+			t.status, t.priority, t.model_tier, t.depends_on_task_id, t.dependency_mode, t.base_branch,
+			t.created_by, t.assigned_worker_id, t.claimed_by_worker_id,
 			t.branch_name, t.pr_url, t.ai_session_id, t.runner_type, t.result_summary, t.pending_question,
 			t.created_at, t.updated_at, t.started_at, t.completed_at
 		FROM tasks t

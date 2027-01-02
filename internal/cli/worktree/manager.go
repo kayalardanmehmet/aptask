@@ -28,16 +28,17 @@ type Manager struct {
 }
 
 type EnsureOptions struct {
-	RepoPath       string
-	ComponentSlug  string
-	TaskID         string
-	TaskSeq        int
-	TaskTitle      string
-	ExistingBranch string
-	BaseBranch     string
-	CopyFiles      []string
-	SetupCommand   string
-	LogFn          func(stream, line string)
+	RepoPath           string
+	ComponentSlug      string
+	TaskID             string
+	TaskSeq            int
+	TaskTitle          string
+	ExistingBranch     string
+	BaseBranch         string
+	FallbackBaseBranch string
+	CopyFiles          []string
+	SetupCommand       string
+	LogFn              func(stream, line string)
 }
 
 type EnsureResult struct {
@@ -141,6 +142,16 @@ func (m *Manager) EnsureWorktree(ctx context.Context, opts EnsureOptions) (Ensur
 	}
 
 	baseRef := resolveBaseRef(ctx, opts.RepoPath, baseBranch)
+	fallbackBranch := strings.TrimSpace(opts.FallbackBaseBranch)
+	if baseRef == "HEAD" && fallbackBranch != "" && fallbackBranch != baseBranch {
+		logLine(opts.LogFn, "system", fmt.Sprintf("Base branch %q not found on origin or locally; falling back to %q", baseBranch, fallbackBranch))
+		if hasOriginRemote(ctx, opts.RepoPath) {
+			if out, err := gitOutput(ctx, opts.RepoPath, "fetch", "origin", fallbackBranch); err != nil {
+				logLine(opts.LogFn, "system", fmt.Sprintf("warning: git fetch origin %s failed (%v): %s", fallbackBranch, err, strings.TrimSpace(out)))
+			}
+		}
+		baseRef = resolveBaseRef(ctx, opts.RepoPath, fallbackBranch)
+	}
 	branchName := strings.TrimSpace(opts.ExistingBranch)
 	if branchName == "" {
 		branchName = BuildBranchName(opts.TaskSeq, opts.TaskTitle)

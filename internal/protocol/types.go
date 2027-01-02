@@ -84,6 +84,17 @@ func (p TaskPriority) IsValid() bool {
 	}
 }
 
+type DependencyMode string
+
+const (
+	DependencyModeWaitMerge   DependencyMode = "wait_merge"
+	DependencyModeStackBranch DependencyMode = "stack_branch"
+)
+
+func (m DependencyMode) IsValid() bool {
+	return m == DependencyModeWaitMerge || m == DependencyModeStackBranch
+}
+
 type RunnerType string
 
 const (
@@ -344,28 +355,31 @@ type Project struct {
 }
 
 type Task struct {
-	ID                string       `json:"id"`
-	SeqNum            int          `json:"seq_num"`
-	ProjectID         string       `json:"project_id"`
-	ComponentID       string       `json:"component_id"`
-	Title             string       `json:"title"`
-	Description       string       `json:"description"`
-	Status            TaskStatus   `json:"status"`
-	Priority          TaskPriority `json:"priority"`
-	ModelTier         ModelTier    `json:"model_tier"`
-	CreatedBy         string       `json:"created_by"`
-	AssignedWorkerID  *string      `json:"assigned_worker_id,omitempty"`
-	ClaimedByWorkerID *string      `json:"claimed_by_worker_id,omitempty"`
-	BranchName        string       `json:"branch_name,omitempty"`
-	PRURL             string       `json:"pr_url,omitempty"`
-	AISessionID       string       `json:"ai_session_id,omitempty"`
-	RunnerType        string       `json:"runner_type,omitempty"`
-	ResultSummary     string       `json:"result_summary,omitempty"`
-	PendingQuestion   string       `json:"pending_question,omitempty"`
-	CreatedAt         time.Time    `json:"created_at"`
-	UpdatedAt         time.Time    `json:"updated_at"`
-	StartedAt         *time.Time   `json:"started_at,omitempty"`
-	CompletedAt       *time.Time   `json:"completed_at,omitempty"`
+	ID                string         `json:"id"`
+	SeqNum            int            `json:"seq_num"`
+	ProjectID         string         `json:"project_id"`
+	ComponentID       string         `json:"component_id"`
+	Title             string         `json:"title"`
+	Description       string         `json:"description"`
+	Status            TaskStatus     `json:"status"`
+	Priority          TaskPriority   `json:"priority"`
+	ModelTier         ModelTier      `json:"model_tier"`
+	DependsOnTaskID   *string        `json:"depends_on_task_id,omitempty"`
+	DependencyMode    DependencyMode `json:"dependency_mode,omitempty"`
+	BaseBranch        string         `json:"base_branch,omitempty"`
+	CreatedBy         string         `json:"created_by"`
+	AssignedWorkerID  *string        `json:"assigned_worker_id,omitempty"`
+	ClaimedByWorkerID *string        `json:"claimed_by_worker_id,omitempty"`
+	BranchName        string         `json:"branch_name,omitempty"`
+	PRURL             string         `json:"pr_url,omitempty"`
+	AISessionID       string         `json:"ai_session_id,omitempty"`
+	RunnerType        string         `json:"runner_type,omitempty"`
+	ResultSummary     string         `json:"result_summary,omitempty"`
+	PendingQuestion   string         `json:"pending_question,omitempty"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+	StartedAt         *time.Time     `json:"started_at,omitempty"`
+	CompletedAt       *time.Time     `json:"completed_at,omitempty"`
 }
 
 type TaskComment struct {

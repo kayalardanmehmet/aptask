@@ -12,6 +12,8 @@ export type TaskStatus =
 
 export type TaskPriority = 'low' | 'normal' | 'high' | 'urgent';
 
+export type DependencyMode = 'wait_merge' | 'stack_branch';
+
 export type ModelTier = 'default' | 'fast' | 'balanced' | 'deep';
 export type ConcreteModelTier = 'fast' | 'balanced' | 'deep';
 export type ReasoningEffort = '' | 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -96,6 +98,9 @@ export interface Task {
   status: TaskStatus;
   priority: TaskPriority;
   model_tier: ModelTier;
+  depends_on_task_id?: string | null;
+  dependency_mode?: DependencyMode;
+  base_branch?: string;
   created_by: string;
   assigned_worker_id?: string | null;
   claimed_by_worker_id?: string | null;

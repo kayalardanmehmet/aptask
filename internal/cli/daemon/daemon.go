@@ -46,9 +46,10 @@ type ExecutionContext struct {
 	Effort                 string
 	PreviousRunInterrupted bool
 	WorktreePath           string
-	BranchName         string
-	Reused             bool
-	Log                func(stream, content string)
+	BaseBranch             string
+	BranchName             string
+	Reused                 bool
+	Log                    func(stream, content string)
 }
 
 // TaskExecutor executes a claimed task inside its provisioned git worktree.
@@ -631,22 +632,30 @@ func (d *Daemon) executeClaimedTask(taskCtx context.Context, claimed protocol.Cl
 	if slug == "" {
 		slug = comp.Slug
 	}
-	baseBranch := strings.TrimSpace(comp.DefaultBranch)
+	defaultBranch := strings.TrimSpace(comp.DefaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = config.DefaultBaseBranch
+	}
+	baseBranch := strings.TrimSpace(claimed.BaseBranch)
 	if baseBranch == "" {
-		baseBranch = config.DefaultBaseBranch
+		baseBranch = strings.TrimSpace(task.BaseBranch)
+	}
+	if baseBranch == "" {
+		baseBranch = defaultBranch
 	}
 
 	wtRes, err := d.worktrees.EnsureWorktree(runCtx, worktree.EnsureOptions{
-		RepoPath:       binding.LocalPath,
-		ComponentSlug:  slug,
-		TaskID:         task.ID,
-		TaskSeq:        task.SeqNum,
-		TaskTitle:      task.Title,
-		ExistingBranch: task.BranchName,
-		BaseBranch:     baseBranch,
-		CopyFiles:      repoCfg.CopyFiles,
-		SetupCommand:   repoCfg.SetupCommand,
-		LogFn:          batcher.Add,
+		RepoPath:           binding.LocalPath,
+		ComponentSlug:      slug,
+		TaskID:             task.ID,
+		TaskSeq:            task.SeqNum,
+		TaskTitle:          task.Title,
+		ExistingBranch:     task.BranchName,
+		BaseBranch:         baseBranch,
+		FallbackBaseBranch: defaultBranch,
+		CopyFiles:          repoCfg.CopyFiles,
+		SetupCommand:       repoCfg.SetupCommand,
+		LogFn:              batcher.Add,
 	})
 	if err != nil {
 		batcher.Add("stderr", fmt.Sprintf("Worktree setup failed: %v", err))
@@ -686,6 +695,7 @@ func (d *Daemon) executeClaimedTask(taskCtx context.Context, claimed protocol.Cl
 		Effort:                 claimed.Effort,
 		PreviousRunInterrupted: claimed.PreviousRunInterrupted,
 		WorktreePath:           wtRes.WorktreePath,
+		BaseBranch:             baseBranch,
 		BranchName:             wtRes.BranchName,
 		Reused:                 wtRes.Reused,
 		Log:                    batcher.Add,

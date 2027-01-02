@@ -4,9 +4,11 @@ import {
   ArrowDown,
   Bot,
   CheckCircle2,
+  Clock,
   ExternalLink,
   GitBranch,
   HelpCircle,
+  Link2,
   MessageSquare,
   Paperclip,
   Play,
@@ -19,10 +21,19 @@ import {
   X,
 } from 'lucide-react';
 import * as api from '../lib/api';
+import { getEligibleParentTasks, getTaskDependencyState } from '../lib/dependencies';
 import { getExternalLinkProps } from '../lib/externalLink';
 import { formatDateTime, formatRelativeTime, formatTimeShort, useI18n } from '../i18n';
 import { useAppStore } from '../store/AppStore';
-import type { ModelTier, Project, TaskAttachment, TaskPriority, TaskStatus } from '../types/api';
+import type {
+  DependencyMode,
+  ModelTier,
+  Project,
+  Task,
+  TaskAttachment,
+  TaskPriority,
+  TaskStatus,
+} from '../types/api';
 import { AttachmentGallery } from './ui/AttachmentGallery';
 import {
   AttachmentPicker,
@@ -37,6 +48,7 @@ import { Markdown, markdownToPlainText } from './ui/Markdown';
 interface TaskDetailDrawerProps {
   project: Project | null;
   onClose: () => void;
+  onSelectTask?: (taskId: string) => void;
 }
 
 type DetailTab = 'overview' | 'logs' | 'runs';
@@ -56,9 +68,10 @@ const ALL_STATUSES: TaskStatus[] = [
 const ALL_PRIORITIES: TaskPriority[] = ['low', 'normal', 'high', 'urgent'];
 const ALL_MODEL_TIERS: ModelTier[] = ['default', 'fast', 'balanced', 'deep'];
 
-export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
+export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailDrawerProps) {
   const { locale, t } = useI18n();
   const {
+    tasks,
     openTaskId,
     openTaskDetail,
     openTaskLoading,
@@ -180,6 +193,22 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
     for (const w of workers) m.set(w.id, w.name);
     return m;
   }, [workers]);
+
+  const tasksById = useMemo(() => {
+    const m = new Map<string, Task>();
+    for (const item of tasks) m.set(item.id, item);
+    return m;
+  }, [tasks]);
+
+  const depState = useMemo(
+    () => (task ? getTaskDependencyState(task, tasksById) : null),
+    [task, tasksById]
+  );
+
+  const eligibleParents = useMemo(
+    () => (task ? getEligibleParentTasks(tasks, task.component_id, task.id) : []),
+    [tasks, task]
+  );
 
   const filteredLogs = useMemo(() => {
     if (logFilter === 'all') return openTaskLogs;
@@ -787,6 +816,136 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                       </button>
                     </div>
                   )}
+
+                  {activeTab === 'overview' && depState?.parent && (depState.isParentProblem || depState.isBlocked) && (
+                    <div
+                      className="mt-3 rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                      style={
+                        depState.isParentProblem
+                          ? {
+                              backgroundColor: 'var(--status-danger-bg)',
+                              borderColor: 'var(--status-danger-border)',
+                            }
+                          : {
+                              backgroundColor: 'var(--status-input-bg)',
+                              borderColor: 'var(--status-input-border)',
+                            }
+                      }
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className="flex items-center gap-2 text-sm font-semibold"
+                          style={{
+                            color: depState.isParentProblem
+                              ? 'var(--status-danger-text)'
+                              : 'var(--status-input-text)',
+                          }}
+                        >
+                          {depState.isParentProblem ? (
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                          ) : depState.isStacked ? (
+                            <GitBranch className="w-4 h-4 shrink-0" />
+                          ) : (
+                            <Clock className="w-4 h-4 shrink-0" />
+                          )}
+                          <span>
+                            {depState.isParentProblem
+                              ? t('dependencyBannerProblemTitle', {
+                                  seq: depState.parent.seq_num,
+                                  status: t(`status_${depState.parent.status}`),
+                                })
+                              : t('dependencyBannerWaitingTitle', { seq: depState.parent.seq_num })}
+                          </span>
+                        </div>
+                        <p
+                          className="text-xs mt-0.5 leading-relaxed"
+                          style={{
+                            color: depState.isParentProblem
+                              ? 'var(--status-danger-sub)'
+                              : 'var(--status-input-sub)',
+                          }}
+                        >
+                          {depState.isParentProblem
+                            ? t('dependencyBannerProblemBody', {
+                                seq: depState.parent.seq_num,
+                                title: depState.parent.title,
+                                status: t(`status_${depState.parent.status}`),
+                              })
+                            : depState.isStacked
+                              ? t('dependencyBannerWaitingReviewBody', {
+                                  seq: depState.parent.seq_num,
+                                  title: depState.parent.title,
+                                })
+                              : t('dependencyBannerWaitingMergeBody', {
+                                  seq: depState.parent.seq_num,
+                                  title: depState.parent.title,
+                                })}
+                        </p>
+                      </div>
+                      {onSelectTask && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectTask(depState.parent!.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium shrink-0"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: depState.isParentProblem
+                              ? 'var(--status-danger-border)'
+                              : 'var(--status-input-border)',
+                            color: depState.isParentProblem
+                              ? 'var(--status-danger-text)'
+                              : 'var(--status-input-text)',
+                          }}
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          <span>{t('dependencyViewParent', { seq: depState.parent.seq_num })}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {activeTab === 'overview' && depState?.parent && depState.parentUpdatedAfterStart && (
+                    <div
+                      className="mt-3 rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                      style={{
+                        backgroundColor: 'var(--status-input-bg)',
+                        borderColor: 'var(--status-input-border)',
+                      }}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className="flex items-center gap-2 text-sm font-semibold"
+                          style={{ color: 'var(--status-input-text)' }}
+                        >
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>
+                            {t('dependencyBannerParentUpdatedTitle', { seq: depState.parent.seq_num })}
+                          </span>
+                        </div>
+                        <p className="text-xs mt-0.5 leading-relaxed" style={{ color: 'var(--status-input-sub)' }}>
+                          {t('dependencyBannerParentUpdatedBody', {
+                            seq: depState.parent.seq_num,
+                            title: depState.parent.title,
+                          })}
+                        </p>
+                      </div>
+                      {onSelectTask && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectTask(depState.parent!.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium shrink-0"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--status-input-border)',
+                            color: 'var(--status-input-text)',
+                          }}
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          <span>{t('dependencyViewParent', { seq: depState.parent.seq_num })}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -921,13 +1080,84 @@ export function TaskDetailDrawer({ project, onClose }: TaskDetailDrawerProps) {
                       </select>
                     </div>
 
+                    <div className="col-span-2">
+                      <label
+                        htmlFor="detail-depends-on"
+                        className="block text-[11px] font-medium mb-1"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {t('dependsOnLabel')}
+                      </label>
+                      <select
+                        id="detail-depends-on"
+                        disabled={savingMeta}
+                        value={task.depends_on_task_id || ''}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          patchTask(v ? { depends_on_task_id: v } : { clear_dependency: true });
+                        }}
+                        className="w-full rounded-lg border px-2 py-1 text-xs font-medium"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <option value="">{t('dependsOnNone')}</option>
+                        {eligibleParents.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            #{item.seq_num} · {item.title} ({t(`status_${item.status}`)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="col-span-2">
+                      <label
+                        htmlFor="detail-dep-mode"
+                        className="block text-[11px] font-medium mb-1"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {t('dependencyModeLabel')}
+                      </label>
+                      <select
+                        id="detail-dep-mode"
+                        disabled={savingMeta || !task.depends_on_task_id}
+                        value={task.dependency_mode || 'wait_merge'}
+                        onChange={(e) =>
+                          patchTask({ dependency_mode: e.target.value as DependencyMode })
+                        }
+                        className="w-full rounded-lg border px-2 py-1 text-xs font-medium disabled:opacity-50"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <option value="wait_merge">{t('dependencyModeWaitMerge')}</option>
+                        <option value="stack_branch">{t('dependencyModeStackBranch')}</option>
+                      </select>
+                    </div>
+
                     {task.branch_name && (
                       <div className="col-span-2 sm:col-span-4 pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
-                        <div className="flex items-center gap-1.5 min-w-0 text-xs">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0 text-xs">
                           <GitBranch className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                           <span className="font-mono truncate" style={{ color: 'var(--text-primary)' }}>
                             {task.branch_name}
                           </span>
+                          {task.base_branch && (
+                            <span
+                              className="inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px]"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              {t('dependencyBaseBranchLabel')}: {task.base_branch}
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-1.5">
                           <CopyButton value={task.branch_name} compact />

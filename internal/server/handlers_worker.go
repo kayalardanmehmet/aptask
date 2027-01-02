@@ -75,8 +75,13 @@ func (s *Server) handleWorkerUpdateTask(w http.ResponseWriter, r *http.Request) 
 			Attachment: att,
 		})
 	}
-	if task.Status != prevStatus && s.push != nil {
-		s.push.NotifyTaskStatus(task)
+	if task.Status != prevStatus {
+		if task.Status == protocol.TaskStatusInReview || task.Status == protocol.TaskStatusDone {
+			s.notifyUnblockedDependents(r.Context(), task.ID)
+		}
+		if s.push != nil {
+			s.push.NotifyTaskStatus(task)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"task": task})
 }

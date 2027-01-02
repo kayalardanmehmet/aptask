@@ -1,6 +1,7 @@
 import type {
   ComponentItem,
   ConcreteModelTier,
+  DependencyMode,
   ModelTier,
   Project,
   PushDispatchReport,
@@ -242,6 +243,8 @@ export async function createTask(input: {
   status: 'backlog' | 'ready';
   priority: TaskPriority;
   model_tier?: ModelTier;
+  depends_on_task_id?: string | null;
+  dependency_mode?: DependencyMode;
   assigned_worker_id?: string | null;
 }): Promise<Task> {
   const res = await request<{ task: Task }>('/api/tasks', {
@@ -264,6 +267,9 @@ export async function updateTask(
     status?: TaskStatus;
     priority?: TaskPriority;
     model_tier?: ModelTier;
+    depends_on_task_id?: string | null;
+    clear_dependency?: boolean;
+    dependency_mode?: DependencyMode;
     assigned_worker_id?: string | null;
     clear_assignee?: boolean;
   }

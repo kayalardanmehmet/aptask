@@ -124,6 +124,7 @@ type ClaimTaskResponse struct {
 	EffectiveModelTier     ModelTier        `json:"effective_model_tier,omitempty"`
 	Model                  string           `json:"model,omitempty"`
 	Effort                 string           `json:"effort,omitempty"`
+	BaseBranch             string           `json:"base_branch,omitempty"`
 	PreviousRunInterrupted bool             `json:"previous_run_interrupted,omitempty"`
 }
 

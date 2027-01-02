@@ -649,6 +649,7 @@ export function AppShell() {
       <TaskDetailDrawer
         project={activeProject}
         onClose={() => navigate({ taskId: null })}
+        onSelectTask={(taskId) => navigate({ taskId })}
       />
 
       <PushPromptModal />

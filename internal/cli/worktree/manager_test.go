@@ -285,3 +285,66 @@ func TestBranchCollisionAutoSuffixesNewWorktree(t *testing.T) {
 		t.Fatalf("expected branch suffix -bbb333, got %q", second.BranchName)
 	}
 }
+
+func TestEnsureWorktreeStackedBranchAndFallback(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initTempGitRepo(t)
+	wtBase := t.TempDir()
+	mgr := NewManager(wtBase)
+
+	// Create parent task branch with a commit not present on main.
+	parent, err := mgr.EnsureWorktree(ctx, EnsureOptions{
+		RepoPath:      repoDir,
+		ComponentSlug: "backend",
+		TaskID:        "tsk_parent1",
+		TaskSeq:       1,
+		TaskTitle:     "Add base schema",
+		BaseBranch:    "main",
+	})
+	if err != nil {
+		t.Fatalf("parent EnsureWorktree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(parent.WorktreePath, "schema.sql"), []byte("CREATE TABLE t(id INT);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := gitOutput(ctx, parent.WorktreePath, "add", "schema.sql"); err != nil {
+		t.Fatalf("git add: %v (%s)", err, out)
+	}
+	if out, err := gitOutput(ctx, parent.WorktreePath, "commit", "-m", "add schema"); err != nil {
+		t.Fatalf("git commit: %v (%s)", err, out)
+	}
+
+	// Stacked child task branches directly off parent.BranchName and inherits schema.sql.
+	child, err := mgr.EnsureWorktree(ctx, EnsureOptions{
+		RepoPath:           repoDir,
+		ComponentSlug:      "backend",
+		TaskID:             "tsk_child2",
+		TaskSeq:            2,
+		TaskTitle:          "Add API using schema",
+		BaseBranch:         parent.BranchName,
+		FallbackBaseBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("child EnsureWorktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(child.WorktreePath, "schema.sql")); err != nil {
+		t.Fatalf("expected stacked worktree to inherit parent commit file schema.sql: %v", err)
+	}
+
+	// If stacked branch does not exist anywhere, FallbackBaseBranch ("main") is used cleanly.
+	fallback, err := mgr.EnsureWorktree(ctx, EnsureOptions{
+		RepoPath:           repoDir,
+		ComponentSlug:      "backend",
+		TaskID:             "tsk_fallback3",
+		TaskSeq:            3,
+		TaskTitle:          "Fallback branch check",
+		BaseBranch:         "aptask/nonexistent-parent-branch",
+		FallbackBaseBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("fallback EnsureWorktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fallback.WorktreePath, "schema.sql")); !os.IsNotExist(err) {
+		t.Fatalf("expected fallback worktree on main not to have schema.sql")
+	}
+}

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  Clock,
   Columns3,
   ExternalLink,
   GitBranch,
   HelpCircle,
+  Link2,
   List,
   Play,
   Plus,
@@ -12,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import * as api from '../lib/api';
+import { getTaskDependencyState } from '../lib/dependencies';
 import { formatRelativeTime, useI18n } from '../i18n';
 import { useAppStore } from '../store/AppStore';
 import type { Project, Task, TaskStatus } from '../types/api';
@@ -114,6 +117,14 @@ export function BoardView({ project, onSelectTask, onOpenCreateTask }: BoardView
     }
     return map;
   }, [workers]);
+
+  const tasksById = useMemo(() => {
+    const map = new Map<string, Task>();
+    for (const item of tasks) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [tasks]);
 
   // Counts per component (excluding done/cancelled unless archived shown)
   const componentCounts = useMemo(() => {
@@ -600,6 +611,77 @@ export function BoardView({ project, onSelectTask, onOpenCreateTask }: BoardView
                                 {task.title}
                               </h3>
 
+                              {/* Dependency indicator badge */}
+                              {(() => {
+                                const dep = getTaskDependencyState(task, tasksById);
+                                if (!dep.parent) return null;
+                                if (dep.isParentProblem) {
+                                  return (
+                                    <div className="mt-2">
+                                      <span
+                                        className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium"
+                                        style={{
+                                          backgroundColor: 'var(--status-danger-bg)',
+                                          borderColor: 'var(--status-danger-border)',
+                                          color: 'var(--status-danger-text)',
+                                        }}
+                                      >
+                                        <Link2 className="w-3 h-3 shrink-0" />
+                                        <span>
+                                          {t('dependencyBlockedProblemBadge', {
+                                            seq: dep.parent.seq_num,
+                                            status: t(`status_${dep.parent.status}`),
+                                          })}
+                                        </span>
+                                      </span>
+                                    </div>
+                                  );
+                                }
+                                if (dep.isBlocked) {
+                                  return (
+                                    <div className="mt-2">
+                                      <span
+                                        className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium"
+                                        style={{
+                                          backgroundColor: 'var(--status-input-bg)',
+                                          borderColor: 'var(--status-input-border)',
+                                          color: 'var(--status-input-text)',
+                                        }}
+                                      >
+                                        {dep.isStacked ? (
+                                          <GitBranch className="w-3 h-3 shrink-0" />
+                                        ) : (
+                                          <Clock className="w-3 h-3 shrink-0" />
+                                        )}
+                                        <span>
+                                          {dep.isStacked
+                                            ? t('dependencyStackWaitingBadge', { seq: dep.parent.seq_num })
+                                            : t('dependencyWaitingBadge', { seq: dep.parent.seq_num })}
+                                        </span>
+                                      </span>
+                                    </div>
+                                  );
+                                }
+                                if (dep.isStacked && task.status !== 'done' && task.status !== 'cancelled') {
+                                  return (
+                                    <div className="mt-2">
+                                      <span
+                                        className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium"
+                                        style={{
+                                          backgroundColor: 'var(--bg-subtle)',
+                                          borderColor: 'var(--border-subtle)',
+                                          color: 'var(--text-secondary)',
+                                        }}
+                                      >
+                                        <GitBranch className="w-3 h-3 shrink-0" />
+                                        <span>{t('dependencyStackedBadge', { seq: dep.parent.seq_num })}</span>
+                                      </span>
+                                    </div>
+                                  );
+                                }
+                                return null;
+                              })()}
+
                               {/* Contextual snippet if needs_input */}
                               {task.status === 'needs_input' && task.pending_question && (
                                 <p
@@ -769,6 +851,76 @@ export function BoardView({ project, onSelectTask, onOpenCreateTask }: BoardView
                             >
                               {task.title}
                             </div>
+
+                            {(() => {
+                              const dep = getTaskDependencyState(task, tasksById);
+                              if (!dep.parent) return null;
+                              if (dep.isParentProblem) {
+                                return (
+                                  <div className="mt-1.5">
+                                    <span
+                                      className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium"
+                                      style={{
+                                        backgroundColor: 'var(--status-danger-bg)',
+                                        borderColor: 'var(--status-danger-border)',
+                                        color: 'var(--status-danger-text)',
+                                      }}
+                                    >
+                                      <Link2 className="w-3 h-3 shrink-0" />
+                                      <span>
+                                        {t('dependencyBlockedProblemBadge', {
+                                          seq: dep.parent.seq_num,
+                                          status: t(`status_${dep.parent.status}`),
+                                        })}
+                                      </span>
+                                    </span>
+                                  </div>
+                                );
+                              }
+                              if (dep.isBlocked) {
+                                return (
+                                  <div className="mt-1.5">
+                                    <span
+                                      className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium"
+                                      style={{
+                                        backgroundColor: 'var(--status-input-bg)',
+                                        borderColor: 'var(--status-input-border)',
+                                        color: 'var(--status-input-text)',
+                                      }}
+                                    >
+                                      {dep.isStacked ? (
+                                        <GitBranch className="w-3 h-3 shrink-0" />
+                                      ) : (
+                                        <Clock className="w-3 h-3 shrink-0" />
+                                      )}
+                                      <span>
+                                        {dep.isStacked
+                                          ? t('dependencyStackWaitingBadge', { seq: dep.parent.seq_num })
+                                          : t('dependencyWaitingBadge', { seq: dep.parent.seq_num })}
+                                      </span>
+                                    </span>
+                                  </div>
+                                );
+                              }
+                              if (dep.isStacked && task.status !== 'done' && task.status !== 'cancelled') {
+                                return (
+                                  <div className="mt-1.5">
+                                    <span
+                                      className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium"
+                                      style={{
+                                        backgroundColor: 'var(--bg-subtle)',
+                                        borderColor: 'var(--border-subtle)',
+                                        color: 'var(--text-secondary)',
+                                      }}
+                                    >
+                                      <GitBranch className="w-3 h-3 shrink-0" />
+                                      <span>{t('dependencyStackedBadge', { seq: dep.parent.seq_num })}</span>
+                                    </span>
+                                  </div>
+                                );
+                              }
+                              return null;
+                            })()}
 
                             {task.status === 'needs_input' && task.pending_question && (
                               <p

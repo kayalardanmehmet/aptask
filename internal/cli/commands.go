@@ -572,7 +572,10 @@ func RunAttach(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			if slug == "" {
 				slug = comp.Slug
 			}
-			baseBranch := strings.TrimSpace(comp.DefaultBranch)
+			baseBranch := strings.TrimSpace(task.BaseBranch)
+			if baseBranch == "" {
+				baseBranch = strings.TrimSpace(comp.DefaultBranch)
+			}
 			if baseBranch == "" {
 				baseBranch = config.DefaultBaseBranch
 			}

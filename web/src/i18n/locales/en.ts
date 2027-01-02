@@ -334,6 +334,28 @@ export const en = {
   workspaceSettingsSavedToast: 'Workspace AI settings saved.',
   workspaceSettingsResetToast: 'Workspace AI settings reset to defaults.',
   workspaceSettingsAdminHint: 'Only workspace administrators can modify model & effort settings.',
+
+  // Task Dependencies
+  dependsOnLabel: 'Depends on',
+  dependsOnNone: 'No dependency',
+  dependencyModeLabel: 'When to start',
+  dependencyModeWaitMerge: 'Wait for merge (Done)',
+  dependencyModeWaitMergeHint: 'Starts from default branch once #{seq} is marked Done.',
+  dependencyModeStackBranch: 'Stack on branch (In Review)',
+  dependencyModeStackBranchHint: 'Starts from #{seq}\'s branch as soon as it reaches In Review.',
+  dependencyWaitingBadge: 'Waiting on #{seq}',
+  dependencyStackWaitingBadge: 'Stacks on #{seq}',
+  dependencyBlockedProblemBadge: 'Blocked · #{seq} {status}',
+  dependencyStackedBadge: 'Stacked on #{seq}',
+  dependencyBannerWaitingTitle: 'Waiting on #{seq}',
+  dependencyBannerWaitingMergeBody: 'Queued, but will not start until #{seq} ({title}) is merged and marked Done.',
+  dependencyBannerWaitingReviewBody: 'Queued, but will not start until #{seq} ({title}) reaches In Review so it can branch off it.',
+  dependencyBannerProblemTitle: 'Blocked by #{seq} ({status})',
+  dependencyBannerProblemBody: 'Parent task #{seq} ({title}) is {status}. Resolve it or clear this dependency to continue.',
+  dependencyBannerParentUpdatedTitle: 'Parent #{seq} was updated',
+  dependencyBannerParentUpdatedBody: '#{seq} ({title}) changed after this task branched from it. You may want to rebase or re-run once #{seq} settles.',
+  dependencyViewParent: 'Open #{seq}',
+  dependencyBaseBranchLabel: 'Base',
 };
 
 export type TranslationDictionary = typeof en;

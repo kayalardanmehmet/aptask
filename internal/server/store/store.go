@@ -25,8 +25,9 @@ import (
 var migrationsFS embed.FS
 
 var (
-	ErrNotFound = errors.New("record not found")
-	ErrConflict = errors.New("record conflict")
+	ErrNotFound          = errors.New("record not found")
+	ErrConflict          = errors.New("record conflict")
+	ErrInvalidDependency = errors.New("invalid task dependency")
 )
 
 type Store struct {
