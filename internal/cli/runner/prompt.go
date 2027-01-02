@@ -40,7 +40,7 @@ const resultContractInstructions = `When you finish your turn, you MUST conclude
 
 Rules for the result block:
 - Set "status" to "completed" when the requested work is finished and ready for human review.
-- Set "status" to "needs_input" ONLY when a genuine ambiguity or missing decision blocks you from proceeding safely; put your clear, specific question in "question" and keep "summary" brief.
+- Set "status" to "needs_input" ONLY when a genuine ambiguity or missing decision blocks you from proceeding safely. Put ONLY a brief 1-2 sentence plain-text question (max ~240 characters, no markdown headings, bullets, or backticks) in "question" for the compact top banner and push notification; put any detailed plan, options, or supporting context in markdown inside "summary" (rendered in the discussion comment).
 - For "completed" results, write "short_summary" as 1-2 brief plain-text sentences (max ~240 characters, no markdown headings, bullets, or backticks) for the compact review banner and push notification; put full markdown details, file lists, and verification steps in "summary". Leave "short_summary" empty when "status" is "needs_input".
 - Write "short_summary", "summary", and "question" in the same language used by the user in the task title, description, and latest user comments (e.g., respond in Turkish if the task/comments are written in Turkish). Keep "commit_message" concise and imperative in English (or matching the repository's git commit convention).
 - Keep "commit_message" short, imperative, and single-line (no quotes or shell metacharacters).

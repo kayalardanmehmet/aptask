@@ -143,6 +143,11 @@ export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailD
     return markdownToPlainText(task.result_summary);
   }, [task?.result_summary]);
 
+  const pendingQuestionPreview = useMemo(() => {
+    if (!task?.pending_question) return '';
+    return markdownToPlainText(task.pending_question);
+  }, [task?.pending_question]);
+
   // Reset local editor states when switching tasks.
   useEffect(() => {
     setEditingTitle(false);
@@ -647,7 +652,7 @@ export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailD
 
                   {task.status === 'needs_input' && (
                     <div
-                      className="rounded-xl border px-4 py-3 space-y-2"
+                      className="rounded-xl border px-4 py-3 space-y-2.5"
                       style={{
                         backgroundColor: 'var(--status-input-bg)',
                         borderColor: 'var(--status-input-border)',
@@ -655,29 +660,47 @@ export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailD
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div
-                          className="flex items-center gap-2 text-sm font-semibold"
+                          className="flex items-center gap-2 text-sm font-semibold min-w-0"
                           style={{ color: 'var(--status-input-text)' }}
                         >
                           <HelpCircle className="w-4 h-4 shrink-0" />
-                          <span>{t('bannerNeedsInputTitle')}</span>
+                          <span className="truncate">{t('bannerNeedsInputTitle')}</span>
                         </div>
+                        {latestReviewComment && (
+                          <button
+                            type="button"
+                            onClick={scrollToLatestReviewComment}
+                            className="inline-flex items-center gap-1 shrink-0 text-xs font-medium underline underline-offset-2 transition-opacity hover:opacity-80"
+                            style={{ color: 'var(--status-input-text)' }}
+                          >
+                            <span>{t('bannerInReviewGoToComment')}</span>
+                            <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                          </button>
+                        )}
+                      </div>
+                      {pendingQuestionPreview && (
+                        <p
+                          className="text-sm leading-relaxed whitespace-pre-line break-words [overflow-wrap:anywhere] line-clamp-4"
+                          style={{ color: 'var(--status-input-sub)' }}
+                        >
+                          {pendingQuestionPreview}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         <button
                           type="button"
                           onClick={focusReplyBox}
-                          className="text-xs font-medium underline underline-offset-2"
-                          style={{ color: 'var(--status-input-text)' }}
+                          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--status-input-border)',
+                            color: 'var(--status-input-text)',
+                          }}
                         >
-                          {t('bannerNeedsInputAction')}
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>{t('bannerNeedsInputAction')}</span>
                         </button>
                       </div>
-                      {task.pending_question && (
-                        <p
-                          className="text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-                          style={{ color: 'var(--status-input-sub)' }}
-                        >
-                          {task.pending_question}
-                        </p>
-                      )}
                     </div>
                   )}
 
@@ -1327,6 +1350,10 @@ export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailD
                           const isAI = comment.author_type === 'ai';
                           const isSystem = comment.author_type === 'system';
                           const isHighlighted = highlightedCommentId === comment.id;
+                          const highlightColor =
+                            task.status === 'needs_input'
+                              ? 'var(--status-input-dot)'
+                              : 'var(--status-review-dot)';
                           const authorLabel = isAI
                             ? t('authorAI')
                             : isSystem
@@ -1344,12 +1371,12 @@ export function TaskDetailDrawer({ project, onClose, onSelectTask }: TaskDetailD
                               style={{
                                 backgroundColor: isAI ? 'var(--accent-soft)' : 'var(--bg-subtle)',
                                 borderColor: isHighlighted
-                                  ? 'var(--status-review-dot)'
+                                  ? highlightColor
                                   : isAI
                                     ? 'var(--accent-soft-border)'
                                     : 'var(--border-subtle)',
                                 outline: isHighlighted
-                                  ? '2px solid var(--status-review-dot)'
+                                  ? `2px solid ${highlightColor}`
                                   : '2px solid transparent',
                                 outlineOffset: '2px',
                               }}

@@ -25,6 +25,7 @@ import {
   PriorityBadge,
   RunnerBadge,
 } from './ui/Badges';
+import { markdownToPlainText } from './ui/Markdown';
 
 interface BoardViewProps {
   project: Project;
@@ -685,14 +686,16 @@ export function BoardView({ project, onSelectTask, onOpenCreateTask }: BoardView
                               {/* Contextual snippet if needs_input */}
                               {task.status === 'needs_input' && task.pending_question && (
                                 <p
-                                  className="mt-2 rounded-lg px-2 py-1.5 text-xs leading-snug line-clamp-2 flex items-start gap-1.5"
+                                  className="mt-2 rounded-lg px-2 py-1.5 text-xs leading-snug flex items-start gap-1.5"
                                   style={{
                                     backgroundColor: 'var(--status-input-bg)',
                                     color: 'var(--status-input-text)',
                                   }}
                                 >
                                   <HelpCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                                  <span>{task.pending_question}</span>
+                                  <span className="line-clamp-2 break-words [overflow-wrap:anywhere]">
+                                    {markdownToPlainText(task.pending_question)}
+                                  </span>
                                 </p>
                               )}
 
@@ -924,10 +927,10 @@ export function BoardView({ project, onSelectTask, onOpenCreateTask }: BoardView
 
                             {task.status === 'needs_input' && task.pending_question && (
                               <p
-                                className="mt-1.5 text-xs leading-snug line-clamp-2"
+                                className="mt-1.5 text-xs leading-snug line-clamp-2 break-words [overflow-wrap:anywhere]"
                                 style={{ color: 'var(--status-input-text)' }}
                               >
-                                {task.pending_question}
+                                {markdownToPlainText(task.pending_question)}
                               </p>
                             )}
                           </div>
