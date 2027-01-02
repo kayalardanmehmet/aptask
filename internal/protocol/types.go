@@ -274,6 +274,7 @@ const (
 	EventWorkerHello     = "worker.hello"
 	EventWorkerHeartbeat = "worker.heartbeat"
 	EventWorkerStatus    = "worker.status_changed"
+	EventWorkerConfig    = "worker.config"
 	EventTaskAvailable   = "task.available"
 	EventTaskCancel      = "task.cancel"
 	EventTaskUpdated     = "task.updated"

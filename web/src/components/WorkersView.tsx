@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { AlertTriangle, Cpu, FolderGit2, Plus, Terminal, X } from 'lucide-react';
+import { AlertTriangle, Cpu, FolderGit2, Minus, Plus, Terminal, X } from 'lucide-react';
 import * as api from '../lib/api';
 import { formatRelativeTime, useI18n } from '../i18n';
 import { useAppStore } from '../store/AppStore';
@@ -19,6 +19,7 @@ export function WorkersView() {
   const [createError, setCreateError] = useState<string | null>(null);
 
   const [revealedToken, setRevealedToken] = useState<{ workerName: string; token: string } | null>(null);
+  const [updatingWorkerId, setUpdatingWorkerId] = useState<string | null>(null);
 
   const componentLookup = useMemo(() => {
     const map = new Map<string, { projectName: string; componentName: string }>();
@@ -63,6 +64,20 @@ export function WorkersView() {
       setCreateError(err instanceof Error ? err.message : t('unknownError'));
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleUpdateConcurrency = async (workerId: string, workerName: string, nextValue: number) => {
+    const clamped = Math.max(1, Math.min(8, nextValue));
+    setUpdatingWorkerId(workerId);
+    try {
+      await api.updateWorker(workerId, { max_concurrency: clamped });
+      await refreshWorkers();
+      pushToast(t('workerConcurrencyUpdatedToast', { name: workerName, count: clamped }), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : t('unknownError'), 'error');
+    } finally {
+      setUpdatingWorkerId(null);
     }
   };
 
@@ -177,9 +192,53 @@ export function WorkersView() {
                         : t('workerNeverSeen')}
                     </span>
                     <span>·</span>
-                    <span className="tabular-nums">
-                      {t('workerConcurrency', { count: worker.max_concurrency })}
-                    </span>
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>{t('workerConcurrencyLabel')}:</span>
+                      <div
+                        className="inline-flex items-center rounded-lg border overflow-hidden"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderColor: 'var(--border-subtle)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          disabled={updatingWorkerId === worker.id || worker.max_concurrency <= 1}
+                          onClick={() =>
+                            handleUpdateConcurrency(worker.id, worker.name, worker.max_concurrency - 1)
+                          }
+                          className="px-1.5 py-0.5 transition-colors disabled:opacity-40"
+                          style={{ color: 'var(--text-primary)' }}
+                          aria-label={t('decreaseConcurrency')}
+                          title={t('decreaseConcurrency')}
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <span
+                          className="px-2 py-0.5 text-xs font-semibold tabular-nums border-x"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                            backgroundColor: 'var(--bg-surface)',
+                          }}
+                        >
+                          {worker.max_concurrency}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={updatingWorkerId === worker.id || worker.max_concurrency >= 8}
+                          onClick={() =>
+                            handleUpdateConcurrency(worker.id, worker.name, worker.max_concurrency + 1)
+                          }
+                          className="px-1.5 py-0.5 transition-colors disabled:opacity-40"
+                          style={{ color: 'var(--text-primary)' }}
+                          aria-label={t('increaseConcurrency')}
+                          title={t('increaseConcurrency')}
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
 

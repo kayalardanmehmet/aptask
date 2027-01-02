@@ -901,3 +901,142 @@ func TestDaemonRepoConfigLoadTimeoutReportsFailureAndLogs(t *testing.T) {
 		t.Fatalf("expected claim & warning/error logs streamed to Live Logs, got %d log(s)", len(logsOut.Logs))
 	}
 }
+
+func TestDaemonDynamicConcurrencyUpdateLive(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "aptask.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv := server.New(server.Config{
+		DBPath:        dbPath,
+		AdminEmail:    "admin@example.com",
+		AdminName:     "Admin",
+		AdminPassword: "password1234",
+	}, st)
+	if err := srv.BootstrapAdmin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() {
+		srv.Shutdown()
+		ts.Close()
+	})
+
+	var loginOut struct{ Token string `json:"token"` }
+	doAPI(t, http.MethodPost, ts.URL+"/api/auth/login", "", map[string]string{
+		"email": "admin@example.com", "password": "password1234",
+	}, &loginOut)
+
+	var projOut struct{ Project protocol.Project `json:"project"` }
+	doAPI(t, http.MethodPost, ts.URL+"/api/projects", loginOut.Token, map[string]any{
+		"name":       "Parallel",
+		"components": []map[string]string{{"name": "API", "slug": "api", "default_branch": "main"}},
+	}, &projOut)
+	comp := projOut.Project.Components[0]
+
+	var wrkOut struct {
+		Worker protocol.Worker `json:"worker"`
+		Token  string          `json:"token"`
+	}
+	doAPI(t, http.MethodPost, ts.URL+"/api/workers", loginOut.Token, map[string]any{
+		"name":            "mac-mini",
+		"max_concurrency": 1,
+	}, &wrkOut)
+
+	// Validation: invalid max_concurrency rejected with 400.
+	if code := doAPI(t, http.MethodPatch, ts.URL+"/api/workers/"+wrkOut.Worker.ID, loginOut.Token, map[string]any{
+		"max_concurrency": 0,
+	}, nil); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for max_concurrency=0, got %d", code)
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	wtDir := filepath.Join(t.TempDir(), "worktrees")
+	t.Setenv(config.EnvConfigPathOverride, cfgPath)
+
+	var outBuf bytes.Buffer
+	if err := cli.RunLogin([]string{"--server", ts.URL, "--token", wrkOut.Token, "--worktrees-dir", wtDir}, strings.NewReader(""), &outBuf); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	repoDir := initGitRepo(t)
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(repoDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := cli.RunInit([]string{"--non-interactive", "--component", comp.ID, "--runner", "agy"}, strings.NewReader(""), &outBuf); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	cfg, err := config.LoadGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	apiClient := client.New(cfg.ServerURL, cfg.WorkerToken)
+	execStub := &testExecutor{
+		client:     apiClient,
+		executedCh: make(chan daemon.ExecutionContext, 4),
+		blockOnRun: true,
+		cancelled:  make(chan string, 4),
+	}
+	d := daemon.New(daemon.Options{
+		Config:            cfg,
+		Client:            apiClient,
+		Worktrees:         worktree.NewManager(cfg.WorktreesDir),
+		Executor:          execStub,
+		HeartbeatInterval: 200 * time.Millisecond,
+		PollInterval:      5 * time.Second,
+	})
+	daemonCtx, daemonCancel := context.WithCancel(context.Background())
+	daemonDone := make(chan error, 1)
+	go func() { daemonDone <- d.Run(daemonCtx) }()
+	t.Cleanup(func() {
+		daemonCancel()
+		<-daemonDone
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !srv.Hub().IsWorkerConnected(wrkOut.Worker.ID) {
+		if time.Now().After(deadline) {
+			t.Fatal("daemon did not connect to WS hub")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Create 2 ready tasks while concurrency=1 -> only 1 should be claimed.
+	var t1, t2 struct{ Task protocol.Task `json:"task"` }
+	doAPI(t, http.MethodPost, ts.URL+"/api/tasks", loginOut.Token, map[string]any{
+		"project_id": projOut.Project.ID, "component_id": comp.ID, "title": "Task One", "status": "ready",
+	}, &t1)
+	doAPI(t, http.MethodPost, ts.URL+"/api/tasks", loginOut.Token, map[string]any{
+		"project_id": projOut.Project.ID, "component_id": comp.ID, "title": "Task Two", "status": "ready",
+	}, &t2)
+
+	select {
+	case <-execStub.executedCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for first task")
+	}
+	select {
+	case ec := <-execStub.executedCh:
+		t.Fatalf("did not expect second task claimed while concurrency=1, got %s", ec.Task.ID)
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	// Bump worker max_concurrency to 2 via PATCH /api/workers/{id} -> daemon immediately claims Task #2!
+	var updWrk struct{ Worker protocol.Worker `json:"worker"` }
+	if code := doAPI(t, http.MethodPatch, ts.URL+"/api/workers/"+wrkOut.Worker.ID, loginOut.Token, map[string]any{
+		"max_concurrency": 2,
+	}, &updWrk); code != http.StatusOK || updWrk.Worker.MaxConcurrency != 2 {
+		t.Fatalf("PATCH worker failed: code=%d worker=%+v", code, updWrk.Worker)
+	}
+
+	select {
+	case <-execStub.executedCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for daemon to claim second task after live max_concurrency increase")
+	}
+}

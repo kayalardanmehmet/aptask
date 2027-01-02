@@ -364,4 +364,7 @@ export const tr: TranslationDictionary = {
   queueFollowUpButton: 'Sonraki tura ekle',
   queuedNextTurnBadge: 'Sonraki tur için sırada',
   commentQueuedFollowUpToast: '#{seq} için ek talimat sıraya alındı — mevcut tur bitince ajan otomatik devam edecek.',
+  decreaseConcurrency: 'Eşzamanlılığı azalt',
+  increaseConcurrency: 'Eşzamanlılığı artır',
+  workerConcurrencyUpdatedToast: '"{name}" için eşzamanlılık {count} olarak güncellendi.',
 };

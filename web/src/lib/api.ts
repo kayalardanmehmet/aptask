@@ -150,6 +150,17 @@ export async function createWorker(input: {
   });
 }
 
+export async function updateWorker(
+  id: string,
+  input: { name?: string; max_concurrency?: number }
+): Promise<Worker> {
+  const res = await request<{ worker: Worker }>(`/api/workers/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+  return res.worker;
+}
+
 export async function deleteWorker(id: string): Promise<void> {
   await request(`/api/workers/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }

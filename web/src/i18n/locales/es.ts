@@ -364,4 +364,7 @@ export const es: TranslationDictionary = {
   queueFollowUpButton: 'Encolar para el siguiente turno',
   queuedNextTurnBadge: 'Encolado para el siguiente turno',
   commentQueuedFollowUpToast: 'Seguimiento encolado para #{seq} — el agente continuará automáticamente al terminar este turno.',
+  decreaseConcurrency: 'Reducir concurrencia',
+  increaseConcurrency: 'Aumentar concurrencia',
+  workerConcurrencyUpdatedToast: 'Concurrencia máxima de «{name}» actualizada a {count}.',
 };

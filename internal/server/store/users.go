@@ -258,6 +258,34 @@ func (s *Store) ListWorkers(ctx context.Context) ([]protocol.Worker, error) {
 	return workers, nil
 }
 
+func (s *Store) UpdateWorker(ctx context.Context, id string, name *string, maxConcurrency *int) (protocol.Worker, error) {
+	w, err := s.GetWorkerByID(ctx, id)
+	if err != nil {
+		return protocol.Worker{}, err
+	}
+	if name != nil {
+		trimmed := strings.TrimSpace(*name)
+		if trimmed != "" {
+			w.Name = trimmed
+		}
+	}
+	if maxConcurrency != nil {
+		v := *maxConcurrency
+		if v < 1 {
+			v = 1
+		}
+		w.MaxConcurrency = v
+	}
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE workers SET name = ?, max_concurrency = ? WHERE id = ?`,
+		w.Name, w.MaxConcurrency, w.ID,
+	)
+	if err != nil {
+		return protocol.Worker{}, err
+	}
+	return w, nil
+}
+
 func (s *Store) DeleteWorker(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM workers WHERE id = ?`, id)
 	if err != nil {

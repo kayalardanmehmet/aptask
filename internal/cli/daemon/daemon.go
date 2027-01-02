@@ -110,17 +110,17 @@ type Daemon struct {
 	executor              TaskExecutor
 	heartbeatInterval     time.Duration
 	pollInterval          time.Duration
-	maxConcurrency        int
 	logger                *log.Logger
 	hostname              string
 
 	claimCh chan struct{}
-	sem     chan struct{}
 	wg      sync.WaitGroup
 
-	mu          sync.Mutex
-	activeTasks map[string]context.CancelFunc
-	wsSend      chan []byte
+	mu             sync.Mutex
+	maxConcurrency int
+	inFlightSlots  int
+	activeTasks    map[string]context.CancelFunc
+	wsSend         chan []byte
 }
 
 func New(opts Options) *Daemon {
@@ -186,7 +186,6 @@ func New(opts Options) *Daemon {
 		logger:                logger,
 		hostname:              hostname,
 		claimCh:               make(chan struct{}, 1),
-		sem:                   make(chan struct{}, maxConc),
 		activeTasks:           make(map[string]context.CancelFunc),
 	}
 }
@@ -281,12 +280,11 @@ func (d *Daemon) repoCount() int {
 func (d *Daemon) Run(ctx context.Context) error {
 	// Sync worker metadata (e.g. max_concurrency) if reachable.
 	if whoami, err := d.client.WhoAmI(ctx); err == nil {
-		if whoami.Worker.MaxConcurrency > 0 && whoami.Worker.MaxConcurrency != d.maxConcurrency {
-			d.maxConcurrency = whoami.Worker.MaxConcurrency
-			d.sem = make(chan struct{}, d.maxConcurrency)
+		if whoami.Worker.MaxConcurrency > 0 {
+			d.setMaxConcurrency(whoami.Worker.MaxConcurrency)
 		}
 		d.logger.Printf("worker %q (%s) initialized — %d local repo binding(s), concurrency=%d",
-			whoami.Worker.Name, whoami.Worker.ID, d.repoCount(), d.maxConcurrency)
+			whoami.Worker.Name, whoami.Worker.ID, d.repoCount(), d.getMaxConcurrency())
 	} else if ctx.Err() != nil {
 		return nil
 	} else {
@@ -429,8 +427,9 @@ func (d *Daemon) runWSSession(ctx context.Context) error {
 		}
 	}()
 
-	// Trigger immediate claim & cleanup sync on every connect/reconnect.
+	// Trigger immediate claim, concurrency sync & cleanup sync on every connect/reconnect.
 	d.triggerClaim()
+	go d.syncWorkerConfig(sessCtx)
 	go d.syncPendingCleanups(sessCtx)
 
 	// Start heartbeat loop.
@@ -492,6 +491,16 @@ func (d *Daemon) handleServerEvent(ctx context.Context, env protocol.WSEnvelope)
 			defer d.wg.Done()
 			d.cleanupTaskWorktree(ctx, p)
 		}()
+
+	case protocol.EventWorkerConfig:
+		var p protocol.WorkerConfigPayload
+		if err := json.Unmarshal(env.Payload, &p); err != nil || p.MaxConcurrency < 1 {
+			return
+		}
+		if d.setMaxConcurrency(p.MaxConcurrency) {
+			d.logger.Printf("updated max_concurrency to %d", p.MaxConcurrency)
+			d.triggerClaim()
+		}
 	}
 }
 
@@ -539,22 +548,20 @@ func (d *Daemon) tryClaimAvailable(ctx context.Context) {
 
 	for {
 		// Only claim if a concurrency slot is immediately free.
-		select {
-		case d.sem <- struct{}{}:
-		default:
+		if !d.tryAcquireSlot() {
 			return
 		}
 
 		resp, err := d.client.ClaimTask(ctx, compIDs)
 		if err != nil {
-			<-d.sem
+			d.releaseSlot()
 			if ctx.Err() == nil {
 				d.logger.Printf("claim check failed: %v", err)
 			}
 			return
 		}
 		if !resp.Claimed || resp.Task == nil || resp.Component == nil || resp.Run == nil {
-			<-d.sem
+			d.releaseSlot()
 			return
 		}
 
@@ -569,12 +576,60 @@ func (d *Daemon) tryClaimAvailable(ctx context.Context) {
 			defer func() {
 				tCancel()
 				d.unregisterActiveTask(claimed.Task.ID)
-				<-d.sem
+				d.releaseSlot()
 				d.sendHeartbeat()
 				d.triggerClaim()
 			}()
 			d.executeClaimedTask(tCtx, claimed)
 		}(resp, taskCtx, taskCancel)
+	}
+}
+
+func (d *Daemon) tryAcquireSlot() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.inFlightSlots >= d.maxConcurrency {
+		return false
+	}
+	d.inFlightSlots++
+	return true
+}
+
+func (d *Daemon) releaseSlot() {
+	d.mu.Lock()
+	if d.inFlightSlots > 0 {
+		d.inFlightSlots--
+	}
+	d.mu.Unlock()
+}
+
+func (d *Daemon) getMaxConcurrency() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.maxConcurrency
+}
+
+func (d *Daemon) setMaxConcurrency(n int) bool {
+	if n < 1 {
+		n = 1
+	}
+	d.mu.Lock()
+	changed := d.maxConcurrency != n
+	d.maxConcurrency = n
+	d.mu.Unlock()
+	return changed
+}
+
+func (d *Daemon) syncWorkerConfig(ctx context.Context) {
+	syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	whoami, err := d.client.WhoAmI(syncCtx)
+	if err != nil || whoami.Worker.MaxConcurrency < 1 {
+		return
+	}
+	if d.setMaxConcurrency(whoami.Worker.MaxConcurrency) {
+		d.logger.Printf("synced max_concurrency to %d from server", whoami.Worker.MaxConcurrency)
+		d.triggerClaim()
 	}
 }
 

@@ -362,6 +362,9 @@ export const en = {
   queueFollowUpButton: 'Queue for next turn',
   queuedNextTurnBadge: 'Queued for next turn',
   commentQueuedFollowUpToast: 'Follow-up queued for #{seq} — agent will continue automatically once this run finishes.',
+  decreaseConcurrency: 'Decrease concurrency',
+  increaseConcurrency: 'Increase concurrency',
+  workerConcurrencyUpdatedToast: 'Updated "{name}" max concurrency to {count}.',
 };
 
 export type TranslationDictionary = typeof en;

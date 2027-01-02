@@ -173,6 +173,44 @@ func (s *Server) handleCreateWorker(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleUpdateWorker(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name           *string `json:"name"`
+		MaxConcurrency *int    `json:"max_concurrency"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.Name != nil && strings.TrimSpace(*req.Name) == "" {
+		writeError(w, http.StatusBadRequest, "worker name cannot be empty")
+		return
+	}
+	if req.MaxConcurrency != nil && (*req.MaxConcurrency < 1 || *req.MaxConcurrency > 16) {
+		writeError(w, http.StatusBadRequest, "max_concurrency must be between 1 and 16")
+		return
+	}
+
+	id := r.PathValue("id")
+	worker, err := s.store.UpdateWorker(r.Context(), id, req.Name, req.MaxConcurrency)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "worker not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to update worker")
+		return
+	}
+
+	s.hub.BroadcastWorkerStatus(worker)
+	if req.MaxConcurrency != nil {
+		s.hub.SendToWorker(worker.ID, protocol.EventWorkerConfig, protocol.WorkerConfigPayload{
+			MaxConcurrency: worker.MaxConcurrency,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"worker": worker})
+}
+
 func (s *Server) handleDeleteWorker(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.store.DeleteWorker(r.Context(), id); err != nil {

@@ -68,6 +68,10 @@ type WorktreeCleanupPayload struct {
 	Status      TaskStatus `json:"status,omitempty"`
 }
 
+type WorkerConfigPayload struct {
+	MaxConcurrency int `json:"max_concurrency"`
+}
+
 // WebSocket Payloads: Server -> Web Client (PWA)
 
 type WorkerStatusPayload struct {

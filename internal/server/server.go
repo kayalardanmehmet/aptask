@@ -154,6 +154,7 @@ func (s *Server) registerRoutes() {
 	// Workers (User Management)
 	s.mux.HandleFunc("GET /api/workers", s.requireUser(s.handleListWorkers))
 	s.mux.HandleFunc("POST /api/workers", s.requireUser(s.handleCreateWorker))
+	s.mux.HandleFunc("PATCH /api/workers/{id}", s.requireUser(s.handleUpdateWorker))
 	s.mux.HandleFunc("DELETE /api/workers/{id}", s.requireUser(s.handleDeleteWorker))
 
 	// Worker CLI Authenticated Endpoints

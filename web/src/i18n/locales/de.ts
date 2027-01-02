@@ -364,4 +364,7 @@ export const de: TranslationDictionary = {
   queueFollowUpButton: 'Für nächsten Durchlauf einreihen',
   queuedNextTurnBadge: 'Für nächsten Durchlauf eingereiht',
   commentQueuedFollowUpToast: 'Hinweis für #{seq} eingereiht — der Agent macht nach diesem Durchlauf automatisch weiter.',
+  decreaseConcurrency: 'Parallelität verringern',
+  increaseConcurrency: 'Parallelität erhöhen',
+  workerConcurrencyUpdatedToast: 'Max. Parallelität für „{name}“ auf {count} aktualisiert.',
 };
